@@ -344,6 +344,9 @@ pub struct Message {
     pub media_group_id: Option<String>,
     #[serde(rename = "reply_to_message")]
     pub replied: Option<Box<Message>>,
+    /// The part of the message replied to that the sender quoted. A reply to a message
+    /// of another chat carries the quote without `replied`.
+    pub quote: Option<Quote>,
     #[serde(rename = "forum_topic_created")]
     pub opened: Option<TopicCreated>,
     #[serde(rename = "rich_message")]
@@ -418,6 +421,16 @@ pub struct Entity {
     pub url: Option<String>,
     /// The language a `pre` block names.
     pub language: Option<String>,
+}
+
+/// The part of a message that a reply quotes. A quote of a rich message leaves `text`
+/// empty and carries the quoted part as `rich_texts`, which the Bot API documents
+/// nowhere.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Quote {
+    pub text: String,
+    #[serde(default)]
+    pub rich_texts: Vec<RichText>,
 }
 
 /// The service message that opened a topic.
