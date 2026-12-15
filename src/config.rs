@@ -10,6 +10,9 @@ use serde::Deserialize;
 pub struct Config {
     /// The Telegram chat the mail is sent to.
     pub chat: i64,
+    /// The Bot API server.
+    #[serde(default = "official")]
+    pub api_base: String,
     pub accounts: Vec<Account>,
     #[serde(skip)]
     pub token: String,
@@ -25,6 +28,10 @@ pub struct Account {
     pub user: String,
     #[serde(skip)]
     pub password: String,
+}
+
+fn official() -> String {
+    "https://api.telegram.org".to_owned()
 }
 
 /// The variable an account's password is read from.
@@ -108,6 +115,15 @@ mod tests {
         assert_eq!(config.accounts[1].host, "imap.example.org");
         assert_eq!(config.chat, 42);
         assert_eq!(config.token, "secret of KURIERO_BOT_TOKEN");
+    }
+
+    #[test]
+    fn the_official_server_is_used_unless_another_is_given() {
+        let config = parse(TWO, |_| Some(String::new())).expect("a valid file");
+        assert_eq!(config.api_base, "https://api.telegram.org");
+        let text = format!("api_base = 'http://localhost:8081'\n{TWO}");
+        let config = parse(&text, |_| Some(String::new())).expect("a valid file");
+        assert_eq!(config.api_base, "http://localhost:8081");
     }
 
     #[test]

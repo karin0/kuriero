@@ -6,7 +6,7 @@ use frankenstein::client_reqwest::Bot;
 use frankenstein::methods::SendMessageParams;
 use frankenstein::response::{ErrorResponse, ResponseParameters};
 use frankenstein::types::LinkPreviewOptions;
-use frankenstein::{BASE_API_URL, Error, reqwest};
+use frankenstein::{Error, reqwest};
 use log::warn;
 use tokio::time::sleep;
 
@@ -15,14 +15,14 @@ use crate::render::Text;
 const RETRY_MIN: Duration = Duration::from_secs(1);
 const RETRY_MAX: Duration = Duration::from_mins(10);
 
-pub fn bot(token: &str) -> Bot {
+pub fn bot(api_base: &str, token: &str) -> Bot {
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_mins(1))
         .build()
         .expect("an HTTP client");
     Bot::builder()
-        .api_url(format!("{BASE_API_URL}{token}"))
+        .api_url(format!("{api_base}/bot{token}"))
         .client(client)
         .build()
 }

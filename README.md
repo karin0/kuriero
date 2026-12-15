@@ -39,6 +39,11 @@ write there, so for a private chat its owner first sends the bot `/start`. The b
 token is read from the environment variable `KURIERO_BOT_TOKEN`. Use a bot that no
 other program runs.
 
+`api_base = 'http://localhost:8081'` above `[[accounts]]` sends the messages through a
+[local Bot API server](https://core.telegram.org/bots/api#using-a-local-bot-api-server)
+at that address. Telegram requires the bot to be logged out of the official server
+first, with the `logOut` method. Without the key, Kuriero uses the official server.
+
 `name` is what the messages and the log call the account. It consists of `a-z`, `0-9`
 and `_`, and the password of the account is read from the environment variable
 `KURIERO_PASSWORD_` followed by the name in upper case, `KURIERO_PASSWORD_PERSONAL` here.

@@ -35,7 +35,7 @@ async fn main() {
     let config = config::load();
     let state = RefCell::new(state::State::load());
     let connector = net::connector();
-    let bot = telegram::bot(&config.token);
+    let bot = telegram::bot(&config.api_base, &config.token);
     // The texts of one mail are sent before those of the next, so that two mails that
     // arrive together stay apart in the chat.
     let chat = Mutex::new(());
