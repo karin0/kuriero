@@ -1,0 +1,31 @@
+[package]
+name = 'kuriero'
+version = '0.1.0'
+edition = '2024'
+
+[dependencies]
+async-imap = { version = '0.12.0', default-features = false, features = ['runtime-tokio'] }
+chrono = { version = '0.4.45', default-features = false, features = ['alloc'] }
+futures-util = '0.3.34'
+krr-logger = { git = 'https://github.com/karin0/krr-logger.git', branch = 'main' }
+log = '0.4.35'
+serde = { version = '1.0.229', features = ['derive'] }
+socket2 = { version = '0.6.5', features = ['all'] }
+tokio = { version = '1.54.1', features = ['rt', 'net', 'time', 'macros'] }
+tokio-rustls = { version = '0.26.6', default-features = false, features = ['ring', 'tls12'] }
+toml = '1.2.3'
+webpki-roots = '1.0.12'
+
+[dev-dependencies]
+tokio = { version = '1.54.1', features = ['test-util', 'io-util'] }
+
+[lints.rust]
+warnings = 'deny'
+
+[lints.clippy]
+pedantic = { level = 'warn', priority = -1 }
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true
