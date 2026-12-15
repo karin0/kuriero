@@ -1,0 +1,2 @@
+# A mail keeps the line endings it has on the wire.
+*.eml -text

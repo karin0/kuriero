@@ -5,18 +5,22 @@ edition = '2024'
 
 [dependencies]
 async-imap = { version = '0.12.0', default-features = false, features = ['runtime-tokio'] }
-chrono = { version = '0.4.45', default-features = false, features = ['alloc'] }
+frankenstein = { version = '0.54.0', default-features = false, features = ['client-reqwest'] }
 futures-util = '0.3.34'
+chrono = { version = '0.4.45', default-features = false, features = ['alloc'] }
+html2text = '0.17.4'
 krr-logger = { git = 'https://github.com/karin0/krr-logger.git', branch = 'main' }
 log = '0.4.35'
+mail-parser = { version = '1.0.3', features = ['full_encoding'] }
+rustls-platform-verifier = '0.7.1'
 serde = { version = '1.0.229', features = ['derive'] }
 socket2 = { version = '0.6.5', features = ['all'] }
-tokio = { version = '1.54.1', features = ['rt', 'net', 'time', 'macros'] }
-tokio-rustls = { version = '0.26.6', default-features = false, features = ['ring', 'tls12'] }
+tokio = { version = '1.54.1', features = ['rt', 'net', 'time', 'macros', 'sync'] }
+tokio-rustls = '0.26.6'
 toml = '1.2.3'
-webpki-roots = '1.0.12'
 
 [dev-dependencies]
+tempfile = '3.27.0'
 tokio = { version = '1.54.1', features = ['test-util', 'io-util'] }
 
 [lints.rust]

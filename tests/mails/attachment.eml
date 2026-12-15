@@ -1,0 +1,16 @@
+From: Bob <bob@example.com>
+Subject: Report
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mix"
+
+--mix
+Content-Type: text/plain; charset=utf-8
+
+The report is attached.
+--mix
+Content-Type: application/pdf; name="report.pdf"
+Content-Disposition: attachment; filename="report.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKJSBub3QgYSByZWFsIFBERgo=
+--mix--

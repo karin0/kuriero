@@ -1,0 +1,14 @@
+From: Shop <orders@example.com>
+Subject: Your order
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=utf-8
+
+Thanks for your order #1234.
+--alt
+Content-Type: text/html; charset=utf-8
+
+<html><body><p>Thanks for your order <b>#1234</b>.</p><img src="https://example.com/pixel.png"></body></html>
+--alt--

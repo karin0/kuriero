@@ -5,20 +5,30 @@ message that arrives. The process runs one `watch` per account on a single threa
 
 ## The cursor
 
-The only state of a watcher is its cursor, the UID of the newest message it handed on.
-Whenever the server announces a change, and when a connection opens, the watcher
-fetches every message above the cursor. It reads the inbox itself each time, and the
+The only state of a watcher is its cursor, the UID of the newest message it handed on
+together with the UIDVALIDITY the server announced for the inbox. Whenever the server
+announces a change, and when a connection opens, the watcher lists every message above
+the cursor and reads them one by one. It reads the inbox itself each time, and the
 content of an announcement decides nothing, so a missed or repeated announcement costs
-at most one extra fetch.
+at most one extra listing.
 
 The cursor moves past a message once `deliver` returns for it. A `deliver` that returns
 has therefore taken responsibility for the message, and one that cannot yet do so has to
-wait and try again without returning.
+wait and try again without returning. The watcher calls `record` with each cursor it
+moves to, and the caller keeps the last one across restarts and passes it to the next
+`watch`.
 
-The cursor is kept in memory. A watcher that starts without one begins at the newest
-message of the inbox, so mail that arrives while the process is down is skipped. The
-same happens when the server announces a new UIDVALIDITY, since the UIDs of the old
-numbering identify no message of the new one.
+A watcher that starts without a cursor begins after the newest message of the inbox. It
+does the same when the server announces another UIDVALIDITY than the cursor has, since
+the UIDs of the old numbering identify no message of the new one, so the mail that
+arrived meanwhile is skipped. It records the cursor it begins from before any mail
+arrives, so that a restart continues from there and hands on the mail that arrived
+while the process was down.
+
+The watcher reads the first mebibyte of a message. The text of a message precedes its
+attachments, so the limit keeps the time and the memory of one message bounded without
+cutting what is shown. The server sends these bytes as one answer, which has five minutes
+to arrive where every other answer has one, so that a slow link carries a whole message.
 
 ## Failures
 

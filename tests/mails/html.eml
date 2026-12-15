@@ -1,0 +1,11 @@
+From: noreply@example.com
+Subject: Confirm your address
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<html><head><style>p { color: #333; }</style></head><body>
+<h1>Welcome</h1>
+<p>Please <a href=3D"https://example.com/confirm?token=3Dabc">confirm your =
+address</a> within <b>24 hours</b>.</p>
+</body></html>

@@ -6,13 +6,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use log::warn;
+use rustls_platform_verifier::ConfigVerifierExt;
 use socket2::{SockRef, TcpKeepalive};
 use tokio::net::{TcpStream, lookup_host};
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
+use tokio_rustls::rustls::ClientConfig;
 use tokio_rustls::rustls::pki_types::ServerName;
-use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
 use crate::Result;
 
@@ -22,10 +23,7 @@ const IMAPS: u16 = 993;
 const STEP_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn connector() -> TlsConnector {
-    let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let config = ClientConfig::with_platform_verifier().expect("the system's certificates");
     TlsConnector::from(Arc::new(config))
 }
 
