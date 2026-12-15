@@ -31,6 +31,10 @@ pub async fn connect(connector: &TlsConnector, host: &str) -> Result<TlsStream<T
     let name = ServerName::try_from(host.to_owned())?;
     let addresses = timeout(STEP_TIMEOUT, lookup_host((host, IMAPS))).await??;
     let tcp = reached(addresses, TcpStream::connect).await?;
+    // async-imap writes a command in several pieces. Under Nagle's algorithm every
+    // piece after the first waits for the server to acknowledge the first, which
+    // adds a round trip to each command.
+    tcp.set_nodelay(true)?;
     // An idle connection carries no traffic for minutes, so only the probes reveal
     // that the path to the server is gone, about two minutes after it went.
     let probes = TcpKeepalive::new()
