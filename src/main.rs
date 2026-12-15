@@ -11,10 +11,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use frankenstein::AsyncTelegramApi;
 use futures_util::future::join_all;
 use log::{error, info, warn};
-use tokio::sync::Mutex;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -36,9 +34,6 @@ async fn main() {
     let state = RefCell::new(state::State::load());
     let connector = net::connector();
     let bot = telegram::bot(&config.api_base, &config.token);
-    // The texts of one mail are sent before those of the next, so that two mails that
-    // arrive together stay apart in the chat.
-    let chat = Mutex::new(());
     join_all(config.accounts.iter().map(|account| {
         let cursor = state.borrow().cursor(account);
         watch::watch(
@@ -54,15 +49,12 @@ async fn main() {
                 let seen = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .expect("a clock after 1970");
-                let texts = render::render(&account.name, &mail.raw);
+                let report = render::render(&account.name, &mail.raw);
                 let started = Instant::now();
-                {
-                    let _turn = chat.lock().await;
-                    telegram::send(config.chat, &texts, async |params| {
-                        bot.send_message(params).await.map(drop)
-                    })
-                    .await;
-                }
+                telegram::send(config.chat, &report, async |message| {
+                    telegram::post(&bot, message).await
+                })
+                .await;
                 let sent = started.elapsed().as_millis();
                 match mail.received {
                     Some(received) => info!(

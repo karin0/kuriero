@@ -1,0 +1,25 @@
+From: Shop <news@example.com>
+Subject: Your weekly offers
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=utf-8
+
+Open this mail in a browser to read it.
+--alt
+Content-Type: text/html; charset=utf-8
+
+<html><head><title>Offers</title><style>td { padding: 0; }</style></head><body>
+<div>&zwnj;&nbsp;&zwnj;&nbsp;</div>
+<table width="600"><tr><td>
+<table><tr><td><img src="https://example.com/logo.png" alt="Shop"></td><td><a href="https://example.com/account">My account</a></td></tr></table>
+</td></tr><tr><td>
+<h2>This week</h2>
+<p>Everything is <strong>20 % off</strong> until Sunday.<br><br>No code needed.</p>
+<a href="https://example.com/offers"><table><tr><td>See the offers</td></tr></table></a>
+<ol><li>Pick</li><li>Pay</li></ol>
+<ul><li>Free returns</li></ul>
+</td></tr><tr><td><font size="1">You get this mail as a customer &amp; can <a href="mailto:leave@example.com">leave</a> or <a href="#top">go up</a>.</font></td></tr></table>
+</body></html>
+--alt--

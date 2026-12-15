@@ -4,11 +4,11 @@ Kuriero watches the inboxes of IMAP accounts and sends each mail that arrives to
 Telegram chat. Kuriero is Esperanto for courier.
 
 It keeps one connection to each account open and waits in the IMAP `IDLE` command, so the
-server announces a mail as it arrives. A mail becomes one Telegram message with its
-subject in bold, its sender and the name of the account, and its text. The text of an
-HTML mail is shown as plain text, with the target of each link listed below it, and a
-text longer than a Telegram message is continued in further messages. Attachments are
-left out.
+server announces a mail as it arrives. A mail becomes one Telegram rich message with
+its subject in bold, its sender and the name of the account, and its text. An HTML mail
+keeps its headings, its bold and italic text and its links, and its layout becomes
+paragraphs. Images and attachments are left out, and a text longer than one message
+holds is cut there.
 
 Kuriero opens each inbox read-only and leaves every mail as it found it. It remembers
 the last mail it sent from each account in `$XDG_STATE_HOME/kuriero/state.toml`, or
@@ -18,7 +18,9 @@ the first time starts with the next mail to arrive, and so does an account whose
 or `user` has changed.
 
 Telegram can receive a mail twice when Kuriero is stopped while sending it. While
-Telegram cannot be reached, mail waits and is sent once it can.
+Telegram cannot be reached, mail waits and is sent once it can. Where Telegram refuses
+the text of a mail, Kuriero sends its subject and its sender with the reason Telegram
+gave.
 
 ## Configuration
 
@@ -41,8 +43,9 @@ other program runs.
 
 `api_base = 'http://localhost:8081'` above `[[accounts]]` sends the messages through a
 [local Bot API server](https://core.telegram.org/bots/api#using-a-local-bot-api-server)
-at that address. Telegram requires the bot to be logged out of the official server
-first, with the `logOut` method. Without the key, Kuriero uses the official server.
+at that address. The server has to implement Bot API 10.1 or later, which brought the
+rich messages. Telegram requires the bot to be logged out of the official server first,
+with the `logOut` method. Without the key, Kuriero uses the official server.
 
 `name` is what the messages and the log call the account. It consists of `a-z`, `0-9`
 and `_`, and the password of the account is read from the environment variable

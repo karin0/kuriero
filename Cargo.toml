@@ -8,16 +8,18 @@ async-imap = { version = '0.12.0', default-features = false, features = ['runtim
 frankenstein = { version = '0.54.0', default-features = false, features = ['client-reqwest'] }
 futures-util = '0.3.34'
 chrono = { version = '0.4.45', default-features = false, features = ['alloc'] }
-html2text = '0.17.4'
 krr-logger = { git = 'https://github.com/karin0/krr-logger.git', branch = 'main' }
 log = '0.4.35'
 mail-parser = { version = '1.0.3', features = ['full_encoding'] }
 rustls-platform-verifier = '0.7.1'
 serde = { version = '1.0.229', features = ['derive'] }
 socket2 = { version = '0.6.5', features = ['all'] }
-tokio = { version = '1.54.1', features = ['rt', 'net', 'time', 'macros', 'sync'] }
+tokio = { version = '1.54.1', features = ['rt', 'net', 'time', 'macros'] }
 tokio-rustls = '0.26.6'
 toml = '1.2.3'
+scraper = { version = '0.29.0', default-features = false }
+# The parser scraper builds its documents with, in the version scraper depends on.
+html5ever = '0.40.1'
 
 [dev-dependencies]
 tempfile = '3.27.0'

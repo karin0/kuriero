@@ -4,7 +4,7 @@ The documents under `docs/` record the behavior and design of the code each one 
 
 - [docs/watching.md](docs/watching.md): how an inbox is followed and what is guaranteed
   about the mail handed on, in `src/watch.rs` and `src/net.rs`.
-- [docs/sending.md](docs/sending.md): how a mail becomes Telegram messages and when it
+- [docs/sending.md](docs/sending.md): how a mail becomes a Telegram message and when it
   counts as sent, in `src/render.rs`, `src/telegram.rs`, `src/state.rs` and
   `src/main.rs`.
 
@@ -20,4 +20,5 @@ the retry waits and the timeouts exact durations a test can assert.
 
 The tests of `src/render.rs` lay out the mails under `tests/mails/`, one file for each
 shape of mail. The tests of `src/telegram.rs` send through a closure in place of the Bot
-API, so no test reaches the network.
+API, or to a server the test runs on the loopback interface, so no test reaches the
+network.

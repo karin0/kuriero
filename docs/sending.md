@@ -1,35 +1,50 @@
 # Sending a mail
 
 `main` in `src/main.rs` gives each watcher a `deliver` that lays the mail out with
-`render` and sends the texts with `telegram::send`, and a `record` that writes each
+`render` and sends the report with `telegram::send`, and a `record` that writes each
 cursor of the watcher to the state file.
 
 ## When a mail counts as sent
 
-`telegram::send` returns only after Telegram has taken every text of the mail, and it
-repeats a failed call for as long as it takes, whatever the failure. The watcher
-records the cursor after `deliver` returns. A mail is therefore sent at least once: mail waits while
-Telegram is unreachable, and a process stopped between the first text and the recording
-sends the mail again when it starts.
+`telegram::send` returns only after Telegram has taken a message for the mail, and it
+repeats a failed call for as long as it takes. The watcher records the cursor after
+`deliver` returns. A mail is therefore sent at least once: mail waits while Telegram is
+unreachable, and a process stopped between the sending and the recording sends the mail
+again when it starts.
 
-A call that Telegram refuses for good, such as a chat the bot cannot write to, holds
-the mail of its account back until the cause is removed, and each attempt logs a
-warning. The alternative, skipping the mail after some attempts, loses mail without a
-trace in the chat.
+Telegram parses a report, so it can refuse one for what the mail contains. An answer of
+4xx other than 429 counts as such a refusal, and `telegram::send` sends a notice in
+place of the report, with the head of the report and the reason Telegram gave, so that
+one mail cannot hold back the mail after it. `render` cuts the subject and the sender to
+a length Telegram takes, so a notice that Telegram refuses as well leaves the chat as
+the cause, such as a chat the bot cannot write to. The mail then waits like any other
+failed call, and each attempt logs a warning.
 
 A state file that cannot be written is logged as an error and the process goes on, since
 stopping would send the same mail again at every restart.
 
 ## Layout
 
-The texts are plain text with one entity, the bold subject, and `render` builds them so
-that Telegram has no reason to refuse one: each holds at most 4096 code points, none is
-empty, and control characters are dropped. Markup that Telegram parses, such as HTML or
-a rich message, could be refused for what a mail contains.
+A mail is reported as one rich message, sent with `sendRichMessage`. One message for
+each mail keeps two mails that arrive together apart in the chat without a lock around
+the sending, so a mail that waits for Telegram holds back only the mail of its own
+account. The message opens with the subject in bold, the sender and the account, and a
+body beyond what one message holds is cut and marked.
 
-A mail with a text part shows that part, and the HTML part is converted only when the
-mail has no other. Links of a converted part are numbered in the text and their targets
-listed below it, since a confirmation link is often the reason a mail is read.
+The body is the HTML of a mail that has one, and its text otherwise, since the text
+beside an HTML part is often a placeholder: among the six largest of eleven mails
+measured on 2026-12-16, one of 148 KB carried a text of 39 bytes.
 
-The texts of one mail are sent under a lock, so that mails of two accounts that arrive
-together stay apart in the chat.
+Telegram cannot be given the HTML of a mail as it is. In the same measurement it took
+the HTML of ten mails without an error, but of those laid out with nested tables it
+showed a fraction of the text and at most five of 27 to 49 links, it fetched and showed
+their remote images, and it refused one mail for an image. `render` therefore reduces
+the HTML to what a rich message showed in full for all eleven: paragraphs, headings,
+inline formatting and links. Every other element that starts a line of its own, a table
+cell included, becomes a paragraph, and images, styles and scripts are dropped. `render`
+does not read the CSS of a mail, so text that a mail hides with CSS is shown.
+
+`render` gives the HTML to the parser in steps and ends the parsing where the elements
+nest deeper than a limit, and the body is cut and marked there. html5ever takes time that
+grows with the square of the depth, measured at 47 s for the nesting that fits into one
+mail, and the watchers of all accounts wait while it parses.

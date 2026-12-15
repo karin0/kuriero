@@ -1,68 +1,64 @@
-//! Lays a mail out as the Telegram messages that report it.
+//! Lays a mail out as the rich message that reports it.
 
-use frankenstein::types::{MessageEntity, MessageEntityType};
-use log::warn;
-use mail_parser::{Mailbox, MessageParser, MessageRef, PartKind};
+use html5ever::ParseOpts;
+use html5ever::tendril::TendrilSink;
+use mail_parser::{Mailbox, MessageParser, MessagePart, PartKind};
+use scraper::{ElementRef, Html, HtmlTreeSink, Node, StrTendril};
 
-/// The most code points Telegram takes as the text of one message.
-const LIMIT: usize = 4096;
-/// html2text breaks lines at this width, and Telegram wraps a line itself, so the width
-/// is one no paragraph reaches.
-const WIDTH: usize = 1 << 20;
+/// The bytes of text a body holds at most. Telegram keeps about 35000 bytes of the text
+/// of a rich message and drops the rest without an error.
+const TEXT_LIMIT: usize = 30_000;
+/// The blocks a body holds at most. Telegram refuses a rich message of more than 500.
+const BLOCK_LIMIT: usize = 400;
+/// The elements a mail nests inside each other at most. html5ever takes time that grows
+/// with the square of the depth, 47 s for the 200000 `<div>` that fit into a mail.
+const DEPTH_LIMIT: usize = 512;
+/// The bytes of HTML parsed between two checks of the depth.
+const PARSE_STEP: usize = 4096;
+/// The bytes the subject holds at most, and the sender. Telegram refuses a rich message
+/// whose text exceeds 32768 characters, so a head without a limit could be refused with
+/// every body and on its own.
+const HEAD_LIMIT: usize = 1000;
 
-/// The text of one Telegram message and its formatting.
-pub struct Text {
-    pub text: String,
-    pub entities: Vec<MessageEntity>,
+/// The rich message that reports a mail, in the HTML Telegram takes.
+pub struct Report {
+    /// The subject in bold, the sender and the account.
+    pub head: String,
+    /// The text of the mail.
+    pub body: String,
 }
 
-/// The messages that report a mail of `account`: its subject in bold, its sender and
-/// the account, and its text, cut into as many messages as its length takes.
-pub fn render(account: &str, raw: &[u8]) -> Vec<Text> {
+/// The message that reports a mail of `account`. It shows the HTML of a mail that has
+/// one, since the text beside it is often a placeholder, and the text otherwise.
+pub fn render(account: &str, raw: &[u8]) -> Report {
     let message = MessageParser::default().parse(raw);
     let message = message.as_ref().map(mail_parser::Message::root);
     let subject = message
         .and_then(|message| message.subject())
-        .map(|subject| subject.split_whitespace().collect::<Vec<_>>().join(" "))
+        .map(headed)
         .filter(|subject| !subject.is_empty())
         .unwrap_or_else(|| "(no subject)".to_owned());
     let sender = message
         .and_then(|message| message.from())
         .and_then(|from| from.first())
         .map_or_else(|| "(unknown sender)".to_owned(), |sender| named(&sender));
+    let head = format!(
+        "<p><b>{}</b><br>{} · {}</p>",
+        escape(&subject),
+        escape(&headed(&sender)),
+        escape(account)
+    );
+
     let mut body = String::new();
-    for part in message.iter().flat_map(MessageRef::text_body) {
-        let Some(text) = part.text() else {
-            continue;
-        };
-        if !body.is_empty() {
-            body.push_str("\n\n");
-        }
-        match part.kind() {
-            PartKind::Html => body.push_str(&plain(&text)),
-            _ => body.push_str(&text),
+    for parts in [
+        message.map(|message| message.html_body().collect::<Vec<_>>()),
+        message.map(|message| message.text_body().collect::<Vec<_>>()),
+    ] {
+        if body.is_empty() {
+            body = laid_out(&parts.unwrap_or_default());
         }
     }
-
-    let subject = printable(&subject);
-    let text = printable(&format!("{subject}\n{sender} · {account}\n\n{body}"));
-    let mut texts: Vec<Text> = split(&text)
-        .into_iter()
-        .map(|piece| Text {
-            text: piece.to_owned(),
-            entities: Vec::new(),
-        })
-        .collect();
-    let first = &mut texts[0];
-    let bold = units(&subject).min(units(&first.text));
-    first.entities.push(
-        MessageEntity::builder()
-            .type_field(MessageEntityType::Bold)
-            .offset(0)
-            .length(bold)
-            .build(),
-    );
-    texts
+    Report { head, body }
 }
 
 fn named(sender: &Mailbox) -> String {
@@ -73,187 +69,670 @@ fn named(sender: &Mailbox) -> String {
     }
 }
 
-/// The text of an HTML part, with the target of each link listed at its end.
-fn plain(html: &str) -> String {
-    html2text::config::plain()
-        .link_footnotes(true)
-        .no_table_borders()
-        .string_from_read(html.as_bytes(), WIDTH)
-        .unwrap_or_else(|error| {
-            warn!("an HTML part is shown as it is: {error}");
-            html.to_owned()
-        })
-}
-
-/// The text without the control characters a mail can carry, apart from line breaks and
-/// tabs.
-fn printable(text: &str) -> String {
-    text.chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-        .collect()
-}
-
-/// The length of a text in UTF-16 code units, which the offsets of an entity count.
-fn units(text: &str) -> u16 {
-    u16::try_from(text.encode_utf16().count()).unwrap_or(u16::MAX)
-}
-
-/// Cuts a text into pieces of at most `LIMIT` code points. A piece ends at the last
-/// blank line of its second half, or else at the last line break there, or else at the
-/// last space, and a text without any of them is cut at the limit.
-fn split(text: &str) -> Vec<&str> {
-    let mut pieces = Vec::new();
-    let mut rest = text.trim();
-    while let Some((limit, _)) = rest.char_indices().nth(LIMIT) {
-        let half = rest.char_indices().nth(LIMIT / 2).map_or(0, |(at, _)| at);
-        let cut = ["\n\n", "\n", " "]
-            .iter()
-            .find_map(|gap| rest[half..limit].rfind(gap))
-            .map_or(limit, |at| half + at);
-        pieces.push(rest[..cut].trim_end());
-        rest = rest[cut..].trim_start();
+/// The text without the control characters a mail can carry, and with one space for each
+/// run of white space, which is all Telegram shows of a run.
+fn clean(text: &str) -> String {
+    let mut cleaned = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_whitespace() {
+            if !cleaned.ends_with(' ') {
+                cleaned.push(' ');
+            }
+        } else if !c.is_control() {
+            cleaned.push(c);
+        }
     }
-    pieces.push(rest);
-    pieces.retain(|piece| !piece.is_empty());
-    pieces
+    cleaned
+}
+
+/// The text as the head shows it, within the limit of the head and with a mark where the
+/// rest is left out. The characters that set the direction of the text after them are
+/// dropped, since a subject or a name could turn the sender's address around with one.
+fn headed(text: &str) -> String {
+    let shown: String = clean(text)
+        .chars()
+        .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .collect();
+    let mut text = shown.trim().to_owned();
+    if text.len() > HEAD_LIMIT {
+        text.truncate(text.floor_char_boundary(HEAD_LIMIT));
+        text.push('…');
+    }
+    text
+}
+
+pub fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// The body that shows the text and HTML parts among `parts`, in order.
+fn laid_out(parts: &[MessagePart]) -> String {
+    let mut body = Body::default();
+    for part in parts {
+        let Some(text) = part.text() else {
+            continue;
+        };
+        if matches!(part.kind(), PartKind::Html) {
+            let (document, deeper) = parsed(&text);
+            body.document(&document);
+            body.cut |= deeper;
+        } else {
+            for line in text.lines() {
+                if line.trim().is_empty() {
+                    body.end("p");
+                } else {
+                    body.line_break();
+                    body.text(line);
+                }
+            }
+        }
+        body.end("p");
+    }
+    body.finish()
+}
+
+/// The document of the HTML of a mail, and whether the mail nests its elements deeper
+/// than the limit. The parsing ends where it does.
+fn parsed(html: &str) -> (Html, bool) {
+    let mut parser = html5ever::parse_document(
+        HtmlTreeSink::new(Html::new_document()),
+        ParseOpts::default(),
+    );
+    let mut checked = 0;
+    let mut rest = html;
+    while !rest.is_empty() {
+        let (step, after) = rest.split_at(rest.floor_char_boundary(PARSE_STEP));
+        parser.process(StrTendril::from_slice(step));
+        rest = after;
+        let document = parser.tokenizer.sink.sink.0.borrow();
+        let nodes = document.tree.nodes();
+        let added = nodes.len() - checked;
+        checked = nodes.len();
+        let deeper = nodes
+            .rev()
+            .take(added)
+            .any(|node| node.ancestors().nth(DEPTH_LIMIT).is_some());
+        drop(document);
+        if deeper {
+            return (parser.finish(), true);
+        }
+    }
+    (parser.finish(), false)
+}
+
+/// The inline formatting a rich message takes, by the tag written for each element.
+fn inline(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "b" | "strong" => "b",
+        "i" | "em" => "i",
+        "u" | "ins" => "u",
+        "s" | "strike" | "del" => "s",
+        "code" | "tt" | "kbd" | "samp" => "code",
+        "sub" => "sub",
+        "sup" => "sup",
+        _ => return None,
+    })
+}
+
+/// How the link of an element is opened, where Telegram can follow it.
+fn link(element: ElementRef) -> Option<String> {
+    let href = element.value().attr("href")?;
+    let href: String = href
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .collect();
+    let followed = ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|scheme| href.starts_with(scheme));
+    (element.value().name() == "a" && followed).then(|| format!("<a href=\"{}\">", escape(&href)))
+}
+
+fn heading(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "h1" => "h1",
+        "h2" => "h2",
+        "h3" => "h3",
+        "h4" => "h4",
+        "h5" => "h5",
+        "h6" => "h6",
+        _ => return None,
+    })
+}
+
+/// Whether an element starts on a line of its own. The layout of a mail is built from
+/// such elements, tables above all, and the body shows each as paragraphs.
+fn block(name: &str) -> bool {
+    matches!(
+        name,
+        "address"
+            | "article"
+            | "aside"
+            | "blockquote"
+            | "body"
+            | "caption"
+            | "center"
+            | "dd"
+            | "details"
+            | "dialog"
+            | "div"
+            | "dl"
+            | "dt"
+            | "fieldset"
+            | "figcaption"
+            | "figure"
+            | "footer"
+            | "form"
+            | "header"
+            | "hgroup"
+            | "hr"
+            | "main"
+            | "menu"
+            | "nav"
+            | "p"
+            | "section"
+            | "summary"
+            | "table"
+            | "tbody"
+            | "td"
+            | "tfoot"
+            | "th"
+            | "thead"
+            | "tr"
+    )
+}
+
+/// The body of a rich message, built block by block within what Telegram takes.
+#[derive(Default)]
+struct Body {
+    /// The finished blocks.
+    html: String,
+    blocks: usize,
+    /// The bytes of text in the finished blocks and in `line`.
+    bytes: usize,
+    /// The content of the block being built.
+    line: String,
+    /// Whether `line` holds a character a reader can see.
+    visible: bool,
+    /// The inline elements open at this point, each as its tag and how it was opened, and
+    /// each tag at most once.
+    open: Vec<(&'static str, String)>,
+    /// Whether the limits left a part of the mail out.
+    cut: bool,
+    /// The number of the next item of each list and item entered, where it has one.
+    lists: Vec<Option<u32>>,
+    /// The mark of the list item entered, until the first block of the item shows it.
+    mark: Option<String>,
+    /// The `pre` elements entered.
+    preformatted: usize,
+}
+
+/// What ends an element of a mail after its content.
+enum Ending {
+    Nothing,
+    /// The inline element opened last is closed.
+    Inline,
+    /// The block being built becomes the element of the tag.
+    Block(&'static str),
+    /// The block being built ends, and with it a list or an item of one.
+    List,
+    /// The block being built ends, and with it a `pre` element.
+    Preformatted,
+}
+
+impl Body {
+    /// Adds what the elements of a mail show. The elements entered are kept in a list,
+    /// since a mail can nest its elements deeper than the call stack reaches.
+    fn document(&mut self, document: &Html) {
+        let mut entered = vec![(Ending::Nothing, document.tree.root().children())];
+        while let Some((_, children)) = entered.last_mut() {
+            let Some(node) = children.next() else {
+                if let Some((ending, _)) = entered.pop() {
+                    self.leave(&ending);
+                }
+                continue;
+            };
+            if let Some(element) = ElementRef::wrap(node) {
+                if let Some(ending) = self.enter(element) {
+                    entered.push((ending, node.children()));
+                }
+            } else if let Node::Text(text) = node.value() {
+                if self.preformatted > 0 {
+                    for (index, line) in text.split('\n').enumerate() {
+                        if index > 0 {
+                            self.line_break();
+                        }
+                        self.text(line);
+                    }
+                } else {
+                    self.text(text);
+                }
+            }
+        }
+    }
+
+    /// Adds what an element shows before its content, and returns what ends it, or
+    /// `None` for an element whose content is left out.
+    fn enter(&mut self, element: ElementRef) -> Option<Ending> {
+        let name = element.value().name();
+        // An element inside one of its own tag changes nothing a reader sees, and leaving
+        // it out keeps the inline elements below the 16 levels of nesting that Telegram
+        // takes, however deep a mail nests them.
+        let inline = inline(name)
+            .map(|tag| (tag, format!("<{tag}>")))
+            .or_else(|| link(element).map(|opening| ("a", opening)))
+            .filter(|(tag, _)| self.open.iter().all(|(open, _)| open != tag));
+        Some(if let Some((tag, opening)) = inline {
+            self.line.push_str(&opening);
+            self.open.push((tag, opening));
+            Ending::Inline
+        } else if let Some(tag) = heading(name) {
+            self.end("p");
+            Ending::Block(tag)
+        } else if matches!(name, "ul" | "ol") {
+            let start = element
+                .value()
+                .attr("start")
+                .and_then(|start| start.parse().ok());
+            self.end("p");
+            self.lists
+                .push((name == "ol").then_some(start.unwrap_or(1)));
+            Ending::List
+        } else if name == "li" {
+            self.end("p");
+            self.mark = Some(match self.lists.last_mut().and_then(Option::as_mut) {
+                Some(number) => {
+                    let mark = format!("{number}. ");
+                    *number = number.saturating_add(1);
+                    mark
+                }
+                None => "• ".to_owned(),
+            });
+            self.lists.push(None);
+            Ending::List
+        } else if name == "pre" {
+            self.end("p");
+            self.preformatted += 1;
+            Ending::Preformatted
+        } else if block(name) {
+            self.end("p");
+            Ending::Block("p")
+        } else if name == "br" {
+            self.line_break();
+            return None;
+        } else if matches!(
+            name,
+            "head" | "style" | "script" | "title" | "template" | "noscript"
+        ) {
+            return None;
+        } else {
+            Ending::Nothing
+        })
+    }
+
+    fn leave(&mut self, ending: &Ending) {
+        match ending {
+            Ending::Nothing => {}
+            Ending::Inline => {
+                let (tag, opening) = self.open.pop().expect("the element entered");
+                // A block that ended inside the element opened it again for the next one.
+                match self.line.strip_suffix(&opening) {
+                    Some(line) => self.line.truncate(line.len()),
+                    None => close(&mut self.line, tag),
+                }
+            }
+            Ending::Block(tag) => self.end(tag),
+            Ending::List => {
+                self.lists.pop();
+                self.mark = None;
+                self.end("p");
+            }
+            Ending::Preformatted => {
+                self.preformatted -= 1;
+                self.end("p");
+            }
+        }
+    }
+
+    /// Adds text to the block being built, up to the limit of the body.
+    fn text(&mut self, text: &str) {
+        let mut text = clean(text);
+        if !self.visible {
+            text = text.trim_start().to_owned();
+        }
+        let room = TEXT_LIMIT.saturating_sub(self.bytes);
+        if text.len() > room {
+            let dropped = text.split_off(text.floor_char_boundary(room));
+            self.cut |= dropped.chars().any(seen);
+        }
+        if !self.visible && text.chars().any(seen) {
+            if let Some(mark) = self.mark.take() {
+                self.bytes += mark.len();
+                self.line.insert_str(0, &mark);
+            }
+            self.visible = true;
+        }
+        self.bytes += text.len();
+        self.line.push_str(&escape(&text));
+    }
+
+    /// Breaks the line, or ends the paragraph where the line was just broken, since a
+    /// mail often parts its paragraphs with two breaks.
+    fn line_break(&mut self) {
+        if let Some(line) = self.line.strip_suffix("<br>") {
+            self.line.truncate(line.len());
+            self.end("p");
+        } else if self.visible {
+            self.line.push_str("<br>");
+        }
+    }
+
+    /// Ends the block being built, which becomes the element `tag` when a reader can
+    /// see a part of it, and starts the next inside the same inline elements.
+    fn end(&mut self, tag: &str) {
+        if self.visible && self.blocks == BLOCK_LIMIT {
+            self.cut = true;
+        } else if self.visible {
+            let line = self.line.trim_end();
+            let line = line.strip_suffix("<br>").unwrap_or(line);
+            self.html.push('<');
+            self.html.push_str(tag);
+            self.html.push('>');
+            self.html.push_str(line.trim_end());
+            for (inline, _) in self.open.iter().rev() {
+                close(&mut self.html, inline);
+            }
+            close(&mut self.html, tag);
+            self.html.push('\n');
+            self.blocks += 1;
+        }
+        self.line = self
+            .open
+            .iter()
+            .map(|(_, opening)| opening.as_str())
+            .collect();
+        self.visible = false;
+    }
+
+    fn finish(mut self) -> String {
+        self.end("p");
+        if self.cut {
+            self.html
+                .push_str("<p><i>The rest of the mail is cut here.</i></p>\n");
+        }
+        self.html
+    }
+}
+
+/// Whether a reader sees the character. A mail pads its layout with the others.
+fn seen(c: char) -> bool {
+    !c.is_whitespace()
+        && !matches!(
+            c,
+            '\u{ad}' | '\u{34f}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
+        )
+}
+
+fn close(html: &mut String, tag: &str) {
+    html.push_str("</");
+    html.push_str(tag);
+    html.push('>');
 }
 
 #[cfg(test)]
 mod tests {
-    use frankenstein::types::MessageEntityType;
+    use super::{BLOCK_LIMIT, DEPTH_LIMIT, HEAD_LIMIT, PARSE_STEP, TEXT_LIMIT, render};
 
-    use super::{LIMIT, render, split};
+    const CUT: &str = "<p><i>The rest of the mail is cut here.</i></p>\n";
 
     fn fixture(name: &str) -> Vec<u8> {
         let path = format!("{}/tests/mails/{name}.eml", env!("CARGO_MANIFEST_DIR"));
         std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
     }
 
-    fn texts(name: &str) -> Vec<String> {
-        render("gmx", &fixture(name))
-            .into_iter()
-            .map(|text| text.text)
-            .collect()
+    fn body(name: &str) -> String {
+        render("gmx", &fixture(name)).body
+    }
+
+    fn body_of(text: &str) -> String {
+        let raw = format!("Subject: A\r\nFrom: a@example.com\r\n\r\n{text}\r\n");
+        render("gmx", raw.as_bytes()).body
+    }
+
+    fn body_of_html(html: &str) -> String {
+        let raw = format!("Subject: A\r\nContent-Type: text/html\r\n\r\n{html}\r\n");
+        render("gmx", raw.as_bytes()).body
     }
 
     #[test]
     fn a_plain_mail_shows_its_subject_its_sender_the_account_and_its_text() {
+        let report = render("gmx", &fixture("plain"));
         assert_eq!(
-            texts("plain"),
-            ["Lunch on Friday\n\
-              Alice Example <alice@example.com> · gmx\n\
-              \n\
-              Hi,\n\
-              \n\
-              are you free on Friday at noon?\n\
-              \n\
-              Alice"]
+            report.head,
+            "<p><b>Lunch on Friday</b><br>Alice Example &lt;alice@example.com&gt; · gmx</p>"
         );
-    }
-
-    #[test]
-    fn the_subject_is_bold() {
-        let first = render("gmx", &fixture("encoded")).remove(0);
-        assert!(first.text.starts_with("日本語の件名 🎉\n"));
-        let [bold] = &first.entities[..] else {
-            panic!("one entity");
-        };
-        assert_eq!(bold.type_field, MessageEntityType::Bold);
-        // Seven characters in the basic plane, and an emoji of two code units.
-        assert_eq!((bold.offset, bold.length), (0, 9));
+        assert_eq!(
+            report.body,
+            "<p>Hi,</p>\n\
+             <p>are you free on Friday at noon?</p>\n\
+             <p>Alice</p>\n"
+        );
     }
 
     #[test]
     fn encoded_headers_and_a_legacy_charset_are_decoded() {
+        let report = render("gmx", &fixture("encoded"));
         assert_eq!(
-            texts("encoded"),
-            ["日本語の件名 🎉\n\
-              山田 太郎 <taro@example.jp> · gmx\n\
-              \n\
-              こんにちは。\n\
-              明日の会議は十時からです。"]
+            report.head,
+            "<p><b>日本語の件名 🎉</b><br>山田 太郎 &lt;taro@example.jp&gt; · gmx</p>"
+        );
+        assert_eq!(
+            report.body,
+            "<p>こんにちは。<br>明日の会議は十時からです。</p>\n"
         );
     }
 
     #[test]
-    fn the_text_alternative_is_shown_in_place_of_the_html() {
+    fn the_html_of_a_mail_is_shown_in_place_of_the_text_beside_it() {
         assert_eq!(
-            texts("alternative"),
-            ["Your order\n\
-              Shop <orders@example.com> · gmx\n\
-              \n\
-              Thanks for your order #1234."]
+            body("alternative"),
+            "<p>Thanks for your order <b>#1234</b>.</p>\n"
         );
     }
 
     #[test]
-    fn a_mail_of_html_alone_is_shown_as_text_with_the_targets_of_its_links() {
+    fn html_keeps_its_headings_its_formatting_and_its_links() {
         assert_eq!(
-            texts("html"),
-            ["Confirm your address\n\
-              noreply@example.com · gmx\n\
-              \n\
-              # Welcome\n\
-              \n\
-              Please [confirm your address][1] within **24 hours**.\n\
-              \n\
-              [1]: https://example.com/confirm?token=abc"]
+            body("html"),
+            "<h1>Welcome</h1>\n\
+             <p>Please <a href=\"https://example.com/confirm?token=abc\">confirm your address</a> \
+             within <b>24 hours</b>.</p>\n"
+        );
+    }
+
+    #[test]
+    fn a_layout_of_tables_is_shown_as_paragraphs_with_its_links() {
+        assert_eq!(
+            body("table"),
+            "<p><a href=\"https://example.com/account\">My account</a></p>\n\
+             <h2>This week</h2>\n\
+             <p>Everything is <b>20 % off</b> until Sunday.</p>\n\
+             <p>No code needed.</p>\n\
+             <p><a href=\"https://example.com/offers\">See the offers</a></p>\n\
+             <p>1. Pick</p>\n\
+             <p>2. Pay</p>\n\
+             <p>• Free returns</p>\n\
+             <p>You get this mail as a customer &amp; can \
+             <a href=\"mailto:leave@example.com\">leave</a> or go up.</p>\n"
+        );
+    }
+
+    #[test]
+    fn html_that_shows_nothing_gives_way_to_the_text_beside_it() {
+        let raw = String::from_utf8(fixture("alternative")).expect("a fixture in UTF-8");
+        let raw = raw.replace(
+            "<p>Thanks for your order <b>#1234</b>.</p>",
+            "<p>&nbsp;</p>",
+        );
+        assert_eq!(
+            render("gmx", raw.as_bytes()).body,
+            "<p>Thanks for your order #1234.</p>\n"
         );
     }
 
     #[test]
     fn an_attachment_is_left_out() {
-        assert_eq!(
-            texts("attachment"),
-            ["Report\n\
-              Bob <bob@example.com> · gmx\n\
-              \n\
-              The report is attached."]
-        );
+        assert_eq!(body("attachment"), "<p>The report is attached.</p>\n");
     }
 
     #[test]
     fn a_mail_without_subject_sender_or_text_still_shows_the_account() {
-        assert_eq!(texts("bare"), ["(no subject)\n(unknown sender) · gmx"]);
-        assert_eq!(
-            render("gmx", b"")[0].text,
-            "(no subject)\n(unknown sender) · gmx"
-        );
+        for raw in [&fixture("bare")[..], b""] {
+            let report = render("gmx", raw);
+            assert_eq!(
+                report.head,
+                "<p><b>(no subject)</b><br>(unknown sender) · gmx</p>"
+            );
+            assert_eq!(report.body, "");
+        }
     }
 
     #[test]
-    fn a_long_text_is_cut_at_a_blank_line_into_messages_telegram_takes() {
-        let paragraph = "word ".repeat(300);
-        let body = [paragraph.trim(); 5].join("\n\n");
-        let raw = format!("Subject: Long\r\nFrom: a@example.com\r\n\r\n{body}\r\n");
-        let texts = render("gmx", raw.as_bytes());
-        let lengths: Vec<usize> = texts.iter().map(|text| text.text.chars().count()).collect();
-        assert_eq!(lengths.len(), 3);
-        assert!(lengths.iter().all(|length| *length <= LIMIT));
-        assert!(texts[0].text.ends_with("word"));
-        assert!(texts[1].text.starts_with("word") && texts[1].text.ends_with("word"));
-        assert_eq!(texts[1].entities.len(), 0);
-        let joined: Vec<&str> = texts.iter().map(|text| text.text.as_str()).collect();
+    fn the_markup_in_a_text_is_shown_as_text() {
         assert_eq!(
-            joined.join("\n\n"),
-            format!("Long\na@example.com · gmx\n\n{body}")
+            body_of("if a < b && b > c: \"<b>\""),
+            "<p>if a &lt; b &amp;&amp; b &gt; c: &quot;&lt;b&gt;&quot;</p>\n"
         );
-    }
-
-    #[test]
-    fn a_text_without_a_gap_is_cut_at_the_limit() {
-        let text = "字".repeat(LIMIT * 2 + 1);
-        let pieces = split(&text);
-        let lengths: Vec<usize> = pieces.iter().map(|piece| piece.chars().count()).collect();
-        assert_eq!(lengths, [LIMIT, LIMIT, 1]);
     }
 
     #[test]
     fn control_characters_are_dropped() {
         let raw = b"Subject: A\x07B\r\nFrom: a@example.com\r\n\r\none\x00two\x1b[0m\r\n";
+        let report = render("gmx", raw);
+        assert_eq!(report.head, "<p><b>AB</b><br>a@example.com · gmx</p>");
+        assert_eq!(report.body, "<p>onetwo[0m</p>\n");
+    }
+
+    #[test]
+    fn a_subject_of_control_characters_alone_counts_as_none() {
+        let report = render("gmx", b"Subject: \x07\x08\r\nFrom: a@example.com\r\n\r\n");
         assert_eq!(
-            render("gmx", raw)[0].text,
-            "AB\na@example.com · gmx\n\nonetwo[0m"
+            report.head,
+            "<p><b>(no subject)</b><br>a@example.com · gmx</p>"
         );
+    }
+
+    #[test]
+    fn a_link_telegram_cannot_follow_is_shown_as_its_text() {
+        assert_eq!(
+            body_of_html("<a href=\"javascript:alert(1)\">Click</a> or <a>stay</a>"),
+            "<p>Click or stay</p>\n"
+        );
+    }
+
+    #[test]
+    fn elements_nested_beyond_the_limit_are_cut_and_marked() {
+        let html = format!("<p>Before</p>{}Deep", "<div>".repeat(20_000));
+        assert_eq!(body_of_html(&html), format!("<p>Before</p>\n{CUT}"));
+    }
+
+    #[test]
+    fn elements_nested_within_the_limit_are_laid_out() {
+        let html = format!("<p>Before</p>{}Deep", "<div>".repeat(DEPTH_LIMIT - 10));
+        assert_eq!(body_of_html(&html), "<p>Before</p>\n<p>Deep</p>\n");
+    }
+
+    #[test]
+    fn inline_elements_inside_their_own_tag_are_left_out() {
+        let html = format!(
+            "<p><a href=\"https://example.com/\">{}Deep</a></p>",
+            "<b><i><u><strong>".repeat(10)
+        );
+        assert_eq!(
+            body_of_html(&html),
+            "<p><a href=\"https://example.com/\"><b><i><u>Deep</u></i></b></a></p>\n"
+        );
+    }
+
+    #[test]
+    fn html_parsed_in_several_steps_is_laid_out_whole() {
+        let paragraph = format!("<p>{}<b>x</b></p>", "é".repeat(20));
+        assert!(paragraph.len() * 300 > PARSE_STEP * 4);
+        assert_eq!(
+            body_of_html(&paragraph.repeat(300)),
+            format!("{paragraph}\n").repeat(300)
+        );
+    }
+
+    #[test]
+    fn a_subject_and_a_sender_beyond_the_limit_are_cut_and_marked() {
+        let long = "é".repeat(HEAD_LIMIT);
+        let raw = format!("Subject: {long}\r\nFrom: {long} <a@example.com>\r\n\r\nHi\r\n");
+        let cut = format!("{}…", "é".repeat(HEAD_LIMIT / 2));
+        assert_eq!(
+            render("gmx", raw.as_bytes()).head,
+            format!("<p><b>{cut}</b><br>{cut} · gmx</p>")
+        );
+    }
+
+    #[test]
+    fn a_list_item_shows_its_mark_beside_its_first_block() {
+        assert_eq!(
+            body_of_html(
+                "<ul><li><p>Free returns</p></li><li><div>Two</div><div>blocks</div></li>\
+                 <li></li></ul><ol><li><b>One</b></li><li><p>Two</p></li></ol>"
+            ),
+            "<p>• Free returns</p>\n\
+             <p>• Two</p>\n\
+             <p>blocks</p>\n\
+             <p>1. <b>One</b></p>\n\
+             <p>2. Two</p>\n"
+        );
+    }
+
+    #[test]
+    fn preformatted_text_inside_other_elements_keeps_its_lines() {
+        assert_eq!(
+            body_of_html("<pre><code>fn main() {\n    run();\n}</code></pre><p>a\nb</p>"),
+            "<p><code>fn main() {<br> run();<br>}</code></p>\n<p>a b</p>\n"
+        );
+    }
+
+    #[test]
+    fn a_subject_and_a_sender_cannot_turn_the_direction_of_the_head() {
+        let raw =
+            "Subject: Pay\u{202e}slip\u{2066}\r\nFrom: \u{202e}Bank <a@example.com>\r\n\r\nHi\r\n";
+        assert_eq!(
+            render("gmx", raw.as_bytes()).head,
+            "<p><b>Payslip</b><br>Bank &lt;a@example.com&gt; · gmx</p>"
+        );
+    }
+
+    #[test]
+    fn preformatted_text_keeps_its_lines() {
+        assert_eq!(
+            body_of_html("<pre>one\n  two</pre>"),
+            "<p>one<br> two</p>\n"
+        );
+    }
+
+    #[test]
+    fn a_text_beyond_the_limit_is_cut_and_marked() {
+        let body = body_of(&"word ".repeat(TEXT_LIMIT / 5 + 100));
+        let text = body
+            .strip_prefix("<p>")
+            .and_then(|body| body.strip_suffix(&format!("</p>\n{CUT}")))
+            .expect("one paragraph and the mark");
+        assert_eq!(text.len(), TEXT_LIMIT - 1);
+    }
+
+    #[test]
+    fn the_blocks_beyond_the_limit_are_cut_and_marked() {
+        let body = body_of(&"line\r\n\r\n".repeat(BLOCK_LIMIT + 1));
+        assert_eq!(body, "<p>line</p>\n".repeat(BLOCK_LIMIT) + CUT);
+        let body = body_of(&"line\r\n\r\n".repeat(BLOCK_LIMIT));
+        assert_eq!(body, "<p>line</p>\n".repeat(BLOCK_LIMIT));
     }
 }
