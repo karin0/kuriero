@@ -164,7 +164,7 @@ async fn follow<S: Stream>(
         let mut idle = session.idle();
         within(idle.init()).await?;
         if !announced() {
-            wait(&mut idle).await?;
+            wait(&account.name, &mut idle).await?;
         }
         session = within(idle.done()).await?;
     }
@@ -274,7 +274,7 @@ fn body<'a>(attributes: &'a [AttributeValue]) -> Option<&'a [u8]> {
 
 /// Waits in an IDLE until the server reports a change of the inbox or the IDLE is due
 /// to end.
-async fn wait<S: Stream>(idle: &mut Handle<S>) -> Result<()> {
+async fn wait<S: Stream>(account: &str, idle: &mut Handle<S>) -> Result<()> {
     let due = Instant::now() + IDLE_LIMIT;
     loop {
         let Ok(response) = timeout_at(due, idle.next()).await else {
@@ -284,7 +284,7 @@ async fn wait<S: Stream>(idle: &mut Handle<S>) -> Result<()> {
         match response.parsed() {
             Response::Data {
                 status: Status::Ok, ..
-            } => debug!("the server keeps the IDLE alive"),
+            } => debug!("{account}: the server keeps the IDLE alive"),
             Response::Data {
                 status: Status::Bye,
                 outcome,
@@ -303,7 +303,10 @@ async fn wait<S: Stream>(idle: &mut Handle<S>) -> Result<()> {
                 )
                 .into());
             }
-            _ => return Ok(()),
+            announcement => {
+                debug!("{account}: the server announced {announcement:?}");
+                return Ok(());
+            }
         }
     }
 }

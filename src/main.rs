@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use frankenstein::AsyncTelegramApi;
 use futures_util::future::join_all;
@@ -55,6 +55,7 @@ async fn main() {
                     .duration_since(UNIX_EPOCH)
                     .expect("a clock after 1970");
                 let texts = render::render(&account.name, &mail.raw);
+                let started = Instant::now();
                 {
                     let _turn = chat.lock().await;
                     telegram::send(config.chat, &texts, async |params| {
@@ -62,15 +63,16 @@ async fn main() {
                     })
                     .await;
                 }
+                let sent = started.elapsed().as_millis();
                 match mail.received {
                     Some(received) => info!(
-                        "{}: mail {} sent, seen {} s after it arrived",
+                        "{}: mail {} seen {} s after it arrived and sent in {sent} ms",
                         account.name,
                         mail.uid,
                         seen.as_secs().cast_signed() - received.cast_signed()
                     ),
                     None => warn!(
-                        "{}: mail {} sent, and the server gave no time of its arrival",
+                        "{}: mail {} sent in {sent} ms, and the server gave no time of its arrival",
                         account.name, mail.uid
                     ),
                 }
