@@ -29,7 +29,8 @@ providers require IMAP access to be switched on in the account settings, or a se
 app password, before such a login succeeds.
 
 `RUST_LOG` filters the log as [krr-logger](https://github.com/karin0/krr-logger)
-describes.
+describes. Keep the `async_imap` target above the `trace` level, since at that level it
+logs every command sent to the server, including the login command with the password.
 
 ## Building
 
