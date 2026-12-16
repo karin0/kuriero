@@ -5,8 +5,8 @@ Telegram chat. Kuriero is Esperanto for courier.
 
 It keeps one connection to each account open and waits in the IMAP `IDLE` command, so the
 server announces a mail as it arrives. A mail becomes one Telegram rich message that
-opens with its subject in bold and the name of the account as a hashtag, which lists
-every mail of the account when tapped. Below them come the sender, the recipients, the
+opens with its subject in bold. Below it come the sender, the recipients followed by the
+name of the account as a hashtag, which lists every mail of the account when tapped, the
 address replies go to where it differs from the sender, and the names of the
 attachments, followed by the text of the mail, which is folded to its first lines when
 it is long and opens when tapped. An HTML mail keeps its headings, its bold and italic

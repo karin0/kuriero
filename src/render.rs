@@ -28,8 +28,8 @@ const HEAD_LIMIT: usize = 1000;
 /// The rich message that reports a mail, in the HTML Telegram takes.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Report {
-    /// The subject in bold and the account as a hashtag, then the senders, the recipients
-    /// and the attachments.
+    /// The subject in bold, then the senders, the recipients closed by the account as a
+    /// hashtag, and the attachments.
     pub head: String,
     /// The text of the mail.
     pub body: String,
@@ -39,7 +39,10 @@ impl Report {
     /// The message in place of a mail of `account` that `render` failed on.
     pub fn failed(account: &str) -> Self {
         Self {
-            head: format!("<p><b>(unreadable mail)</b> #{}</p>", escape(account)),
+            head: format!(
+                "<p><b>(unreadable mail)</b><br><b>To:</b> #{}</p>",
+                escape(account)
+            ),
             body: "<p><i>Kuriero failed to lay out this mail.</i></p>\n".to_owned(),
         }
     }
@@ -55,39 +58,41 @@ pub fn render(account: &str, raw: &[u8]) -> Report {
         .map(headed)
         .filter(|subject| !subject.is_empty())
         .unwrap_or_else(|| "(no subject)".to_owned());
-    let mut lines = vec![format!("<b>{}</b> #{}", escape(&subject), escape(account))];
-    let mut shown = subject.len() + 2 + account.len();
-    if let Some(message) = message {
-        let from = message.from();
-        // Replies go elsewhere than to the sender only when the mail says so, which is
-        // worth a line where it does.
-        let reply_to = message.reply_to().filter(|reply_to| {
+    let mut lines = vec![format!("<b>{}</b>", escape(&subject))];
+    let mut shown = subject.len();
+    let from = message.and_then(|message| message.from());
+    // Replies go elsewhere than to the sender only when the mail says so, which is worth a
+    // line where it does.
+    let reply_to = message
+        .and_then(|message| message.reply_to())
+        .filter(|reply_to| {
             reply_to.mailboxes().any(|mailbox| {
                 !mailbox
                     .address()
                     .is_some_and(|address| from.as_ref().is_some_and(|from| from.contains(address)))
             })
         });
-        // The body shows text alone, so every other part is named, except an image that the
-        // HTML embeds by its Content-ID as a part of its layout.
-        let attachments: Vec<&str> = message
-            .parts()
-            .filter(|part| matches!(part.role(), PartRole::MediaBody | PartRole::Attachment))
-            .filter(|part| !(part.is_inline() && part.content_id().is_some()))
-            .map(|part| part.attachment_name().unwrap_or("(unnamed)"))
-            .collect();
-        for (label, value) in [
-            ("From", from.map(|list| listed(&list))),
-            ("To", message.to().map(|list| listed(&list))),
-            ("Cc", message.cc().map(|list| listed(&list))),
-            ("Reply-To", reply_to.map(|list| listed(&list))),
-            ("Attachments", Some(attachments.join(", "))),
-        ] {
-            let value = headed(&value.unwrap_or_default());
-            if !value.is_empty() {
-                lines.push(format!("<b>{label}:</b> {}", escape(&value)));
-                shown += 1 + label.len() + 2 + value.len();
-            }
+    // The body shows text alone, so every other part is named, except an image that the HTML
+    // embeds by its Content-ID as a part of its layout.
+    let attachments: Vec<&str> = message
+        .into_iter()
+        .flat_map(|message| message.parts())
+        .filter(|part| matches!(part.role(), PartRole::MediaBody | PartRole::Attachment))
+        .filter(|part| !(part.is_inline() && part.content_id().is_some()))
+        .map(|part| part.attachment_name().unwrap_or("(unnamed)"))
+        .collect();
+    let to = listed(message.and_then(|message| message.to()));
+    let to = format!("{to} #{account}");
+    for (label, value) in [
+        ("From", listed(from)),
+        ("To", to.trim_start().to_owned()),
+        ("Cc", listed(message.and_then(|message| message.cc()))),
+        ("Reply-To", listed(reply_to)),
+        ("Attachments", headed(&attachments.join(", "))),
+    ] {
+        if !value.is_empty() {
+            lines.push(format!("<b>{label}:</b> {}", escape(&value)));
+            shown += 1 + label.len() + 2 + value.len();
         }
     }
     let head = format!("<p>{}</p>", lines.join("<br>"));
@@ -104,17 +109,18 @@ pub fn render(account: &str, raw: &[u8]) -> Report {
     Report { head, body }
 }
 
-/// The mailboxes of an address field, groups flattened.
-fn listed(list: &AddressList) -> String {
+/// The mailboxes of an address field as the head shows them, groups flattened.
+fn listed(list: Option<AddressList>) -> String {
     let named: Vec<String> = list
-        .mailboxes()
+        .iter()
+        .flat_map(AddressList::mailboxes)
         .filter_map(|mailbox| match (mailbox.name(), mailbox.address()) {
             (Some(name), Some(address)) => Some(format!("{name} <{address}>")),
             (Some(only), None) | (None, Some(only)) => Some(only.to_owned()),
             (None, None) => None,
         })
         .collect();
-    named.join(", ")
+    headed(&named.join(", "))
 }
 
 /// The text without the control characters a mail can carry, and with one space for each
@@ -608,7 +614,7 @@ mod tests {
         let report = render("gmx", &fixture("plain"));
         assert_eq!(
             report.head,
-            "<p><b>Lunch on Friday</b> #gmx<br><b>From:</b> Alice Example &lt;alice@example.com&gt;<br><b>To:</b> someone@example.com</p>"
+            "<p><b>Lunch on Friday</b><br><b>From:</b> Alice Example &lt;alice@example.com&gt;<br><b>To:</b> someone@example.com #gmx</p>"
         );
         assert_eq!(
             report.body,
@@ -623,7 +629,7 @@ mod tests {
         let report = render("gmx", &fixture("encoded"));
         assert_eq!(
             report.head,
-            "<p><b>日本語の件名 🎉</b> #gmx<br><b>From:</b> 山田 太郎 &lt;taro@example.jp&gt;</p>"
+            "<p><b>日本語の件名 🎉</b><br><b>From:</b> 山田 太郎 &lt;taro@example.jp&gt;<br><b>To:</b> #gmx</p>"
         );
         assert_eq!(
             report.body,
@@ -685,7 +691,7 @@ mod tests {
         let report = render("gmx", &fixture("attachment"));
         assert_eq!(
             report.head,
-            "<p><b>Report</b> #gmx<br><b>From:</b> Bob &lt;bob@example.com&gt;<br>\
+            "<p><b>Report</b><br><b>From:</b> Bob &lt;bob@example.com&gt;<br><b>To:</b> #gmx<br>\
              <b>Attachments:</b> report.pdf</p>"
         );
         assert_eq!(report.body, "<p>The report is attached.</p>\n");
@@ -696,9 +702,9 @@ mod tests {
         let report = render("gmx", &fixture("headers"));
         assert_eq!(
             report.head,
-            "<p><b>Your order has shipped</b> #gmx<br>\
+            "<p><b>Your order has shipped</b><br>\
              <b>From:</b> Example Shop &lt;orders@example.com&gt;<br>\
-             <b>To:</b> Me &lt;me@example.org&gt;, partner@example.net<br>\
+             <b>To:</b> Me &lt;me@example.org&gt;, partner@example.net #gmx<br>\
              <b>Cc:</b> Team &lt;team@example.com&gt;<br>\
              <b>Reply-To:</b> support@example.com<br>\
              <b>Attachments:</b> invoice.pdf, scan.pdf, IMG_1.jpg, (unnamed)</p>"
@@ -712,7 +718,7 @@ mod tests {
             "Subject: A\r\nFrom: Bob <bob@example.com>\r\nReply-To: BOB@example.com\r\n\r\nHi\r\n";
         assert_eq!(
             render("gmx", raw.as_bytes()).head,
-            "<p><b>A</b> #gmx<br><b>From:</b> Bob &lt;bob@example.com&gt;</p>"
+            "<p><b>A</b><br><b>From:</b> Bob &lt;bob@example.com&gt;<br><b>To:</b> #gmx</p>"
         );
     }
 
@@ -720,7 +726,7 @@ mod tests {
     fn a_mail_without_subject_sender_or_text_still_shows_the_account() {
         for raw in [&fixture("bare")[..], b""] {
             let report = render("gmx", raw);
-            assert_eq!(report.head, "<p><b>(no subject)</b> #gmx</p>");
+            assert_eq!(report.head, "<p><b>(no subject)</b><br><b>To:</b> #gmx</p>");
             assert_eq!(report.body, "");
         }
     }
@@ -732,8 +738,8 @@ mod tests {
         let report = render("gmx", raw.as_bytes());
         assert_eq!(
             report.head,
-            "<p><b>#\u{2060}work</b> #gmx<br><b>From:</b> #\u{2060}bank &lt;a@example.com&gt;<br>\
-             <b>To:</b> #\u{2060}home &lt;b@example.com&gt;</p>"
+            "<p><b>#\u{2060}work</b><br><b>From:</b> #\u{2060}bank &lt;a@example.com&gt;<br>\
+             <b>To:</b> #\u{2060}home &lt;b@example.com&gt; #gmx</p>"
         );
         assert_eq!(
             report.body,
@@ -755,7 +761,7 @@ mod tests {
         let report = render("gmx", raw);
         assert_eq!(
             report.head,
-            "<p><b>AB</b> #gmx<br><b>From:</b> a@example.com</p>"
+            "<p><b>AB</b><br><b>From:</b> a@example.com<br><b>To:</b> #gmx</p>"
         );
         assert_eq!(report.body, "<p>onetwo[0m</p>\n");
     }
@@ -765,7 +771,7 @@ mod tests {
         let report = render("gmx", b"Subject: \x07\x08\r\nFrom: a@example.com\r\n\r\n");
         assert_eq!(
             report.head,
-            "<p><b>(no subject)</b> #gmx<br><b>From:</b> a@example.com</p>"
+            "<p><b>(no subject)</b><br><b>From:</b> a@example.com<br><b>To:</b> #gmx</p>"
         );
     }
 
@@ -819,7 +825,7 @@ mod tests {
         let cut = format!("{}…", "é".repeat(HEAD_LIMIT / 2));
         assert_eq!(
             render("gmx", raw.as_bytes()).head,
-            format!("<p><b>{cut}</b> #gmx<br><b>From:</b> {cut}</p>")
+            format!("<p><b>{cut}</b><br><b>From:</b> {cut}<br><b>To:</b> #gmx</p>")
         );
     }
 
@@ -830,7 +836,7 @@ mod tests {
         let raw = format!("Subject: A\r\nTo: {to}\r\n\r\nHi\r\n");
         assert_eq!(
             render("gmx", raw.as_bytes()).head,
-            format!("<p><b>A</b> #gmx<br><b>To:</b> {}…</p>", &to[..HEAD_LIMIT])
+            format!("<p><b>A</b><br><b>To:</b> {}… #gmx</p>", &to[..HEAD_LIMIT])
         );
     }
 
@@ -863,7 +869,7 @@ mod tests {
             "Subject: Pay\u{202e}slip\u{2066}\r\nFrom: \u{202e}Bank <a@example.com>\r\n\r\nHi\r\n";
         assert_eq!(
             render("gmx", raw.as_bytes()).head,
-            "<p><b>Payslip</b> #gmx<br><b>From:</b> Bank &lt;a@example.com&gt;</p>"
+            "<p><b>Payslip</b><br><b>From:</b> Bank &lt;a@example.com&gt;<br><b>To:</b> #gmx</p>"
         );
     }
 

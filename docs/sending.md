@@ -37,13 +37,15 @@ the sending, so a mail that waits for Telegram holds back only the mail of its o
 account. The message opens with a head of the subject and the fields of the mail a reader
 decides by, and a body beyond what one message holds is cut and marked.
 
-The account follows the subject as a hashtag, since Telegram lists every message with
-the hashtag when it is tapped, which sorts one chat by account. Telegram takes a word
-after `#` anywhere in a message for a hashtag, which would list a mail that writes `#`
-and the name of another account under that account, so a word joiner follows each `#`
-of the mail, which Telegram did not take for a hashtag, measured on 2026-12-16. A `#`
-before a digit keeps its number as written, such as an order number, since an account
-name starts with a letter. The names of the
+The account is a hashtag, since Telegram lists every message with the hashtag when it is
+tapped, which sorts one chat by account. It closes the line of the recipients, which
+every mail shows even without recipients, since the recipients often name someone other
+than the account, as for a mailing list or a blind copy. Telegram takes a word after `#`
+anywhere in a message for a hashtag, which would list a mail that writes `#` and the name
+of another account under that account, so a word joiner follows each `#` of the mail,
+which Telegram did not take for a hashtag, measured on 2026-12-16. A `#` before a digit
+keeps its number as written, such as an order number, since an account name starts with
+a letter. The names of the
 attachments come from the part of the mail that the watcher fetched, so a mail beyond
 that part can name only some of them.
 
