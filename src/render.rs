@@ -14,6 +14,10 @@ const BLOCK_LIMIT: usize = 400;
 /// The elements a mail nests inside each other at most. html5ever takes time that grows
 /// with the square of the depth, 47 s for the 200000 `<div>` that fit into a mail.
 const DEPTH_LIMIT: usize = 512;
+/// The lines a body takes on a phone at most and is still shown unfolded.
+const FOLD_LINES: usize = 8;
+/// The bytes of text a phone shows on one line, about 40 Latin or 17 CJK characters.
+const LINE_BYTES: usize = 50;
 /// The bytes of HTML parsed between two checks of the depth.
 const PARSE_STEP: usize = 4096;
 /// The bytes each field of the head holds at most. The body takes the text the head leaves,
@@ -300,13 +304,16 @@ fn block(name: &str) -> bool {
 /// The body of a rich message, built block by block within what Telegram takes.
 #[derive(Default)]
 struct Body {
-    /// The finished blocks.
-    html: String,
-    blocks: usize,
+    /// The finished blocks, each as its tag and its content.
+    blocks: Vec<(&'static str, String)>,
+    /// The lines the finished blocks take on a phone, as far as their text tells.
+    lines: usize,
     /// The bytes of text the body holds at most.
     limit: usize,
     /// The bytes of text in the finished blocks and in `line`.
     bytes: usize,
+    /// The bytes of text in the finished blocks.
+    finished: usize,
     /// The content of the block being built.
     line: String,
     /// Whether `line` holds a character a reader can see.
@@ -486,23 +493,26 @@ impl Body {
 
     /// Ends the block being built, which becomes the element `tag` when a reader can
     /// see a part of it, and starts the next inside the same inline elements.
-    fn end(&mut self, tag: &str) {
-        if self.visible && self.blocks == BLOCK_LIMIT {
+    fn end(&mut self, tag: &'static str) {
+        if self.visible && self.blocks.len() == BLOCK_LIMIT {
             self.cut = true;
         } else if self.visible {
             let line = self.line.trim_end();
-            let line = line.strip_suffix("<br>").unwrap_or(line);
-            self.html.push('<');
-            self.html.push_str(tag);
-            self.html.push('>');
-            self.html.push_str(line.trim_end());
+            let mut content = line
+                .strip_suffix("<br>")
+                .unwrap_or(line)
+                .trim_end()
+                .to_owned();
             for (inline, _) in self.open.iter().rev() {
-                close(&mut self.html, inline);
+                close(&mut content, inline);
             }
-            close(&mut self.html, tag);
-            self.html.push('\n');
-            self.blocks += 1;
+            self.lines += (self.bytes - self.finished).div_ceil(LINE_BYTES).max(1)
+                + content.matches("<br>").count();
+            self.blocks.push((tag, content));
+            // A folded body parts its blocks with a blank line, which Telegram counts.
+            self.bytes += 2;
         }
+        self.finished = self.bytes;
         self.line = self
             .open
             .iter()
@@ -511,13 +521,38 @@ impl Body {
         self.visible = false;
     }
 
+    /// The blocks, folded into an expandable quotation where they take more lines than a
+    /// glance at the chat reads. Telegram Android folds a quotation only when it holds a
+    /// single paragraph, so the folded blocks become one paragraph with a blank line
+    /// between them, and a heading becomes a line in bold. The mark of a cut stays outside,
+    /// where it shows while the quotation is folded.
     fn finish(mut self) -> String {
         self.end("p");
+        let mut html: String = if self.lines > FOLD_LINES {
+            let folded: Vec<String> = self
+                .blocks
+                .into_iter()
+                .map(|(tag, content)| match tag {
+                    "p" => content,
+                    _ => format!("<b>{content}</b>"),
+                })
+                .collect();
+            format!(
+                "<blockquote expandable><p>{}</p></blockquote>\n",
+                folded.join("<br><br>")
+            )
+        } else {
+            let shown: Vec<String> = self
+                .blocks
+                .iter()
+                .map(|(tag, content)| format!("<{tag}>{content}</{tag}>\n"))
+                .collect();
+            shown.concat()
+        };
         if self.cut {
-            self.html
-                .push_str("<p><i>The rest of the mail is cut here.</i></p>\n");
+            html.push_str("<p><i>The rest of the mail is cut here.</i></p>\n");
         }
-        self.html
+        html
     }
 }
 
@@ -538,9 +573,16 @@ fn close(html: &mut String, tag: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{BLOCK_LIMIT, DEPTH_LIMIT, HEAD_LIMIT, PARSE_STEP, TEXT_LIMIT, render};
+    use super::{
+        BLOCK_LIMIT, DEPTH_LIMIT, FOLD_LINES, HEAD_LIMIT, LINE_BYTES, PARSE_STEP, TEXT_LIMIT,
+        render,
+    };
 
     const CUT: &str = "<p><i>The rest of the mail is cut here.</i></p>\n";
+
+    fn folded(paragraph: &str) -> String {
+        format!("<blockquote expandable><p>{paragraph}</p></blockquote>\n")
+    }
 
     fn fixture(name: &str) -> Vec<u8> {
         let path = format!("{}/tests/mails/{name}.eml", env!("CARGO_MANIFEST_DIR"));
@@ -611,16 +653,17 @@ mod tests {
     fn a_layout_of_tables_is_shown_as_paragraphs_with_its_links() {
         assert_eq!(
             body("table"),
-            "<p><a href=\"https://example.com/account\">My account</a></p>\n\
-             <h2>This week</h2>\n\
-             <p>Everything is <b>20 % off</b> until Sunday.</p>\n\
-             <p>No code needed.</p>\n\
-             <p><a href=\"https://example.com/offers\">See the offers</a></p>\n\
-             <p>1. Pick</p>\n\
-             <p>2. Pay</p>\n\
-             <p>• Free returns</p>\n\
-             <p>You get this mail as a customer &amp; can \
-             <a href=\"mailto:leave@example.com\">leave</a> or go up.</p>\n"
+            "<blockquote expandable><p>\
+             <a href=\"https://example.com/account\">My account</a><br><br>\
+             <b>This week</b><br><br>\
+             Everything is <b>20 % off</b> until Sunday.<br><br>\
+             No code needed.<br><br>\
+             <a href=\"https://example.com/offers\">See the offers</a><br><br>\
+             1. Pick<br><br>\
+             2. Pay<br><br>\
+             • Free returns<br><br>\
+             You get this mail as a customer &amp; can \
+             <a href=\"mailto:leave@example.com\">leave</a> or go up.</p></blockquote>\n"
         );
     }
 
@@ -760,11 +803,12 @@ mod tests {
 
     #[test]
     fn html_parsed_in_several_steps_is_laid_out_whole() {
-        let paragraph = format!("<p>{}<b>x</b></p>", "é".repeat(20));
+        let content = format!("{}<b>x</b>", "é".repeat(20));
+        let paragraph = format!("<p>{content}</p>");
         assert!(paragraph.len() * 300 > PARSE_STEP * 4);
         assert_eq!(
             body_of_html(&paragraph.repeat(300)),
-            format!("{paragraph}\n").repeat(300)
+            folded(&vec![content; 300].join("<br><br>"))
         );
     }
 
@@ -836,18 +880,23 @@ mod tests {
         let long = "é".repeat(HEAD_LIMIT);
         let listed: Vec<String> = (0..100).map(|n| format!("p{n}@example.com")).collect();
         let listed = listed.join(", ");
-        let raw = format!(
-            "Subject: {long}\r\nFrom: {long} <a@example.com>\r\nTo: {listed}\r\n\
-             Cc: {listed}\r\nReply-To: {listed}\r\n\r\n{}\r\n",
-            "word ".repeat(TEXT_LIMIT / 5)
-        );
-        let report = render("gmx", raw.as_bytes());
-        let body = report.body.strip_suffix(CUT).expect("the mark of a cut");
-        let total = shown(&report.head).len() + shown(body).len();
-        assert!(
-            (TEXT_LIMIT - 10..=TEXT_LIMIT).contains(&total),
-            "{total} bytes shown"
-        );
+        let paragraph = "word ".repeat(14);
+        for text in [
+            "word ".repeat(TEXT_LIMIT / 5),
+            format!("{paragraph}\r\n\r\n").repeat(BLOCK_LIMIT),
+        ] {
+            let raw = format!(
+                "Subject: {long}\r\nFrom: {long} <a@example.com>\r\nTo: {listed}\r\n\
+                 Cc: {listed}\r\nReply-To: {listed}\r\n\r\n{text}\r\n"
+            );
+            let report = render("gmx", raw.as_bytes());
+            let body = report.body.strip_suffix(CUT).expect("the mark of a cut");
+            let total = shown(&report.head).len() + shown(body).len();
+            assert!(
+                (TEXT_LIMIT * 98 / 100..=TEXT_LIMIT).contains(&total),
+                "{total} bytes shown"
+            );
+        }
     }
 
     /// The text Telegram shows of rich message HTML, where the HTML puts a line break
@@ -871,9 +920,44 @@ mod tests {
 
     #[test]
     fn the_blocks_beyond_the_limit_are_cut_and_marked() {
+        let lines = vec!["line"; BLOCK_LIMIT].join("<br><br>");
         let body = body_of(&"line\r\n\r\n".repeat(BLOCK_LIMIT + 1));
-        assert_eq!(body, "<p>line</p>\n".repeat(BLOCK_LIMIT) + CUT);
+        assert_eq!(body, folded(&lines) + CUT);
         let body = body_of(&"line\r\n\r\n".repeat(BLOCK_LIMIT));
-        assert_eq!(body, "<p>line</p>\n".repeat(BLOCK_LIMIT));
+        assert_eq!(body, folded(&lines));
+    }
+
+    #[test]
+    fn a_body_of_a_few_lines_is_shown_unfolded() {
+        let body = body_of_html(&"<p>line</p>".repeat(FOLD_LINES - 1));
+        assert_eq!(body, "<p>line</p>\n".repeat(FOLD_LINES - 1));
+        let body = body_of_html(&format!(
+            "<h2>Title</h2>{}",
+            "<p>line</p>".repeat(FOLD_LINES - 1)
+        ));
+        assert_eq!(
+            body,
+            format!("<h2>Title</h2>\n{}", "<p>line</p>\n".repeat(FOLD_LINES - 1))
+        );
+    }
+
+    #[test]
+    fn a_body_of_more_lines_is_folded_into_one_paragraph() {
+        let body = body_of_html(&format!(
+            "<h2>Title</h2>{}",
+            "<p>line</p>".repeat(FOLD_LINES)
+        ));
+        let lines = ["line"; FOLD_LINES].join("<br><br>");
+        assert_eq!(body, folded(&format!("<b>Title</b><br><br>{lines}")));
+        let broken = ["line"; FOLD_LINES + 1].join("<br>");
+        assert_eq!(body_of_html(&format!("<p>{broken}</p>")), folded(&broken));
+    }
+
+    #[test]
+    fn a_long_paragraph_counts_the_lines_it_wraps_into() {
+        let fits = "a".repeat(LINE_BYTES * FOLD_LINES);
+        assert_eq!(body_of(&fits), format!("<p>{fits}</p>\n"));
+        let wraps = "a".repeat(LINE_BYTES * FOLD_LINES + 1);
+        assert_eq!(body_of(&wraps), folded(&wraps));
     }
 }

@@ -8,8 +8,9 @@ server announces a mail as it arrives. A mail becomes one Telegram rich message 
 opens with its subject in bold and the name of the account as a hashtag, which lists
 every mail of the account when tapped. Below them come the sender, the recipients, the
 address replies go to where it differs from the sender, and the names of the
-attachments, followed by the text of the mail. An HTML mail keeps its headings, its bold
-and italic text and its links, and its layout becomes paragraphs. Images and attachments
+attachments, followed by the text of the mail, which is folded to its first lines when
+it is long and opens when tapped. An HTML mail keeps its headings, its bold and italic
+text and its links, and its layout becomes paragraphs. Images and attachments
 are left out of the text, and a text longer than one message holds is cut there.
 
 Kuriero opens each inbox read-only and leaves every mail as it found it. It remembers
@@ -45,8 +46,8 @@ other program runs.
 
 `api_base = 'http://localhost:8081'` above `[[accounts]]` sends the messages through a
 [local Bot API server](https://core.telegram.org/bots/api#using-a-local-bot-api-server)
-at that address. The server has to implement Bot API 10.1 or later, which brought the
-rich messages. Telegram requires the bot to be logged out of the official server first,
+at that address. The server has to implement Bot API 10.5 or later, which lets a
+folded quotation of a rich message hold paragraphs. Telegram requires the bot to be logged out of the official server first,
 with the `logOut` method. Without the key, Kuriero uses the official server.
 
 `name` is what the messages and the log call the account. It consists of `a-z`, `0-9`

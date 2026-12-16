@@ -47,6 +47,13 @@ name starts with a letter. The names of the
 attachments come from the part of the mail that the watcher fetched, so a mail beyond
 that part can name only some of them.
 
+A body that takes more than a few lines on a phone is folded into an expandable
+quotation, which shows its first lines until it is tapped, so a long mail does not push
+the mail before it out of view. Telegram Android folded such a quotation only when it held
+a single paragraph, measured on 2026-12-16, so a folded body is one paragraph in which a
+blank line parts the blocks and a heading is a line in bold. A shorter body keeps its
+blocks, since Android folds a quotation of three lines as well.
+
 The body is the HTML of a mail that has one, and its text otherwise, since the text
 beside an HTML part is often a placeholder: among the six largest of eleven mails
 measured on 2026-12-16, one of 148 KB carried a text of 39 bytes.
