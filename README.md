@@ -4,11 +4,13 @@ Kuriero watches the inboxes of IMAP accounts and sends each mail that arrives to
 Telegram chat. Kuriero is Esperanto for courier.
 
 It keeps one connection to each account open and waits in the IMAP `IDLE` command, so the
-server announces a mail as it arrives. A mail becomes one Telegram rich message with
-its subject in bold, its sender and the name of the account, and its text. An HTML mail
-keeps its headings, its bold and italic text and its links, and its layout becomes
-paragraphs. Images and attachments are left out, and a text longer than one message
-holds is cut there.
+server announces a mail as it arrives. A mail becomes one Telegram rich message that
+opens with its subject in bold and the name of the account as a hashtag, which lists
+every mail of the account when tapped. Below them come the sender, the recipients, the
+address replies go to where it differs from the sender, and the names of the
+attachments, followed by the text of the mail. An HTML mail keeps its headings, its bold
+and italic text and its links, and its layout becomes paragraphs. Images and attachments
+are left out of the text, and a text longer than one message holds is cut there.
 
 Kuriero opens each inbox read-only and leaves every mail as it found it. It remembers
 the last mail it sent from each account in `$XDG_STATE_HOME/kuriero/state.toml`, or
@@ -48,7 +50,8 @@ rich messages. Telegram requires the bot to be logged out of the official server
 with the `logOut` method. Without the key, Kuriero uses the official server.
 
 `name` is what the messages and the log call the account. It consists of `a-z`, `0-9`
-and `_`, and the password of the account is read from the environment variable
+and `_` and starts with a letter, since its hashtag must differ from a number such as
+`#1234` in a mail, and the password of the account is read from the environment variable
 `KURIERO_PASSWORD_` followed by the name in upper case, `KURIERO_PASSWORD_PERSONAL` here.
 `host` is the IMAP server, which has to accept TLS connections on port 993, the `LOGIN`
 command and `IDLE`. Some providers require IMAP access to be switched on in the account

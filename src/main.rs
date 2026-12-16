@@ -103,7 +103,7 @@ mod tests {
         );
         assert_eq!(
             Report::failed("gmx").head,
-            "<p><b>(unreadable mail)</b><br>gmx</p>"
+            "<p><b>(unreadable mail)</b> #gmx</p>"
         );
     }
 

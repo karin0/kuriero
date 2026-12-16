@@ -1,0 +1,48 @@
+From: Example Shop <orders@example.com>
+To: Me <me@example.org>, partner@example.net
+Cc: "Team" <team@example.com>
+Reply-To: support@example.com
+Subject: Your order has shipped
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mix"
+
+--mix
+Content-Type: multipart/related; boundary="rel"
+
+--rel
+Content-Type: text/html; charset=utf-8
+
+<p>Your order is on its way.</p><img src="cid:logo">
+--rel
+Content-Type: image/png; name="logo.png"
+Content-Disposition: inline; filename="logo.png"
+Content-ID: <logo>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgo=
+--rel--
+--mix
+Content-Type: application/pdf; name="invoice.pdf"
+Content-Disposition: attachment; filename="invoice.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKJSBub3QgYSByZWFsIFBERgo=
+--mix
+Content-Type: application/pdf; name="scan.pdf"
+Content-Disposition: inline; filename="scan.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0=
+--mix
+Content-Type: image/jpeg; name="IMG_1.jpg"
+Content-Disposition: inline; filename="IMG_1.jpg"
+Content-Transfer-Encoding: base64
+
+/9j/4A==
+--mix
+Content-Type: text/calendar
+Content-Disposition: attachment
+
+BEGIN:VCALENDAR
+END:VCALENDAR
+--mix--

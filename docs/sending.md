@@ -15,8 +15,8 @@ again when it starts.
 Telegram parses a report, so it can refuse one for what the mail contains. An answer of
 4xx other than 429 counts as such a refusal, and `telegram::send` sends a notice in
 place of the report, with the head of the report and the reason Telegram gave, so that
-one mail cannot hold back the mail after it. `render` cuts the subject and the sender to
-a length Telegram takes, so a notice that Telegram refuses as well leaves the chat as
+one mail cannot hold back the mail after it. `render` cuts each field of the head to a
+length Telegram takes, so a notice that Telegram refuses as well leaves the chat as
 the cause, such as a chat the bot cannot write to. The mail then waits like any other
 failed call, and each attempt logs a warning.
 
@@ -34,8 +34,18 @@ stopping would send the same mail again at every restart.
 A mail is reported as one rich message, sent with `sendRichMessage`. One message for
 each mail keeps two mails that arrive together apart in the chat without a lock around
 the sending, so a mail that waits for Telegram holds back only the mail of its own
-account. The message opens with the subject in bold, the sender and the account, and a
-body beyond what one message holds is cut and marked.
+account. The message opens with a head of the subject and the fields of the mail a reader
+decides by, and a body beyond what one message holds is cut and marked.
+
+The account follows the subject as a hashtag, since Telegram lists every message with
+the hashtag when it is tapped, which sorts one chat by account. Telegram takes a word
+after `#` anywhere in a message for a hashtag, which would list a mail that writes `#`
+and the name of another account under that account, so a word joiner follows each `#`
+of the mail, which Telegram did not take for a hashtag, measured on 2026-12-16. A `#`
+before a digit keeps its number as written, such as an order number, since an account
+name starts with a letter. The names of the
+attachments come from the part of the mail that the watcher fetched, so a mail beyond
+that part can name only some of them.
 
 The body is the HTML of a mail that has one, and its text otherwise, since the text
 beside an HTML part is often a placeholder: among the six largest of eleven mails

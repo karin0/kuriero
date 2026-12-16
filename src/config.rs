@@ -21,7 +21,8 @@ pub struct Config {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Account {
-    /// Tells the accounts apart in the log, and names the variable of its password.
+    /// Tells the accounts apart in the log and in the chat, where it tags each message as
+    /// a hashtag, and names the variable of its password.
     pub name: String,
     /// The IMAP server, reached over TLS on port 993.
     pub host: String,
@@ -49,10 +50,12 @@ fn parse(text: &str, variable: impl Fn(&str) -> Option<String>) -> Result<Config
     }
     for index in 0..config.accounts.len() {
         let name = &config.accounts[index].name;
+        // The name tags each message as a hashtag, and a mail can show a number after `#`
+        // as it is written only because no name starts with a digit.
         let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
-        if name.is_empty() || !name.chars().all(plain) {
+        if !name.chars().all(plain) || !name.starts_with(|c: char| c.is_ascii_lowercase()) {
             return Err(format!(
-                "account name {name:?} has characters other than a-z, 0-9 and _"
+                "account name {name:?} needs to start with a letter a-z and may add only 0-9 and _"
             ));
         }
         if config.accounts[..index]
@@ -144,6 +147,14 @@ mod tests {
     fn a_name_that_cannot_name_a_variable_is_rejected() {
         let text = TWO.replace("'gmx'", "'my-gmx'");
         assert!(error(&text, |_| Some(String::new())).contains("\"my-gmx\""));
+    }
+
+    #[test]
+    fn a_name_that_does_not_start_with_a_letter_is_rejected() {
+        for name in ["", "2", "_", "2fa"] {
+            let text = TWO.replace("'gmx'", &format!("'{name}'"));
+            assert!(error(&text, |_| Some(String::new())).contains(&format!("{name:?}")));
+        }
     }
 
     #[test]

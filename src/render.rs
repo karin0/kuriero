@@ -2,11 +2,12 @@
 
 use html5ever::ParseOpts;
 use html5ever::tendril::TendrilSink;
-use mail_parser::{Mailbox, MessageParser, MessagePart, PartKind};
+use mail_parser::{AddressList, MessageParser, MessagePart, PartKind, PartRole};
 use scraper::{ElementRef, Html, HtmlTreeSink, Node, StrTendril};
 
-/// The bytes of text a body holds at most. Telegram keeps about 35000 bytes of the text
-/// of a rich message and drops the rest without an error.
+/// The bytes of text a message holds at most, the head and the body together. Telegram
+/// keeps about 35000 bytes of the text of a rich message and drops the rest without an
+/// error.
 const TEXT_LIMIT: usize = 30_000;
 /// The blocks a body holds at most. Telegram refuses a rich message of more than 500.
 const BLOCK_LIMIT: usize = 400;
@@ -15,15 +16,16 @@ const BLOCK_LIMIT: usize = 400;
 const DEPTH_LIMIT: usize = 512;
 /// The bytes of HTML parsed between two checks of the depth.
 const PARSE_STEP: usize = 4096;
-/// The bytes the subject holds at most, and the sender. Telegram refuses a rich message
-/// whose text exceeds 32768 characters, so a head without a limit could be refused with
-/// every body and on its own.
+/// The bytes each field of the head holds at most. The body takes the text the head leaves,
+/// so a head without a limit could leave no room for it, and could be refused on its own
+/// by Telegram, which takes at most 32768 characters.
 const HEAD_LIMIT: usize = 1000;
 
 /// The rich message that reports a mail, in the HTML Telegram takes.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Report {
-    /// The subject in bold, the sender and the account.
+    /// The subject in bold and the account as a hashtag, then the senders, the recipients
+    /// and the attachments.
     pub head: String,
     /// The text of the mail.
     pub body: String,
@@ -33,7 +35,7 @@ impl Report {
     /// The message in place of a mail of `account` that `render` failed on.
     pub fn failed(account: &str) -> Self {
         Self {
-            head: format!("<p><b>(unreadable mail)</b><br>{}</p>", escape(account)),
+            head: format!("<p><b>(unreadable mail)</b> #{}</p>", escape(account)),
             body: "<p><i>Kuriero failed to lay out this mail.</i></p>\n".to_owned(),
         }
     }
@@ -49,16 +51,42 @@ pub fn render(account: &str, raw: &[u8]) -> Report {
         .map(headed)
         .filter(|subject| !subject.is_empty())
         .unwrap_or_else(|| "(no subject)".to_owned());
-    let sender = message
-        .and_then(|message| message.from())
-        .and_then(|from| from.first())
-        .map_or_else(|| "(unknown sender)".to_owned(), |sender| named(&sender));
-    let head = format!(
-        "<p><b>{}</b><br>{} · {}</p>",
-        escape(&subject),
-        escape(&headed(&sender)),
-        escape(account)
-    );
+    let mut lines = vec![format!("<b>{}</b> #{}", escape(&subject), escape(account))];
+    let mut shown = subject.len() + 2 + account.len();
+    if let Some(message) = message {
+        let from = message.from();
+        // Replies go elsewhere than to the sender only when the mail says so, which is
+        // worth a line where it does.
+        let reply_to = message.reply_to().filter(|reply_to| {
+            reply_to.mailboxes().any(|mailbox| {
+                !mailbox
+                    .address()
+                    .is_some_and(|address| from.as_ref().is_some_and(|from| from.contains(address)))
+            })
+        });
+        // The body shows text alone, so every other part is named, except an image that the
+        // HTML embeds by its Content-ID as a part of its layout.
+        let attachments: Vec<&str> = message
+            .parts()
+            .filter(|part| matches!(part.role(), PartRole::MediaBody | PartRole::Attachment))
+            .filter(|part| !(part.is_inline() && part.content_id().is_some()))
+            .map(|part| part.attachment_name().unwrap_or("(unnamed)"))
+            .collect();
+        for (label, value) in [
+            ("From", from.map(|list| listed(&list))),
+            ("To", message.to().map(|list| listed(&list))),
+            ("Cc", message.cc().map(|list| listed(&list))),
+            ("Reply-To", reply_to.map(|list| listed(&list))),
+            ("Attachments", Some(attachments.join(", "))),
+        ] {
+            let value = headed(&value.unwrap_or_default());
+            if !value.is_empty() {
+                lines.push(format!("<b>{label}:</b> {}", escape(&value)));
+                shown += 1 + label.len() + 2 + value.len();
+            }
+        }
+    }
+    let head = format!("<p>{}</p>", lines.join("<br>"));
 
     let mut body = String::new();
     for parts in [
@@ -66,31 +94,42 @@ pub fn render(account: &str, raw: &[u8]) -> Report {
         message.map(|message| message.text_body().collect::<Vec<_>>()),
     ] {
         if body.is_empty() {
-            body = laid_out(&parts.unwrap_or_default());
+            body = laid_out(&parts.unwrap_or_default(), TEXT_LIMIT - shown);
         }
     }
     Report { head, body }
 }
 
-fn named(sender: &Mailbox) -> String {
-    match (sender.name(), sender.address()) {
-        (Some(name), Some(address)) => format!("{name} <{address}>"),
-        (Some(only), None) | (None, Some(only)) => only.to_owned(),
-        (None, None) => "(unknown sender)".to_owned(),
-    }
+/// The mailboxes of an address field, groups flattened.
+fn listed(list: &AddressList) -> String {
+    let named: Vec<String> = list
+        .mailboxes()
+        .filter_map(|mailbox| match (mailbox.name(), mailbox.address()) {
+            (Some(name), Some(address)) => Some(format!("{name} <{address}>")),
+            (Some(only), None) | (None, Some(only)) => Some(only.to_owned()),
+            (None, None) => None,
+        })
+        .collect();
+    named.join(", ")
 }
 
 /// The text without the control characters a mail can carry, and with one space for each
-/// run of white space, which is all Telegram shows of a run.
+/// run of white space, which is all Telegram shows of a run. A word joiner follows each `#`
+/// that a digit does not, so Telegram takes no word of the mail for the hashtag of an
+/// account, and a number such as an order number stays as written.
 fn clean(text: &str) -> String {
     let mut cleaned = String::with_capacity(text.len());
-    for c in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
         if c.is_whitespace() {
             if !cleaned.ends_with(' ') {
                 cleaned.push(' ');
             }
         } else if !c.is_control() {
             cleaned.push(c);
+            if c == '#' && !chars.peek().is_some_and(char::is_ascii_digit) {
+                cleaned.push('\u{2060}');
+            }
         }
     }
     cleaned
@@ -120,8 +159,11 @@ pub fn escape(text: &str) -> String {
 }
 
 /// The body that shows the text and HTML parts among `parts`, in order.
-fn laid_out(parts: &[MessagePart]) -> String {
-    let mut body = Body::default();
+fn laid_out(parts: &[MessagePart], limit: usize) -> String {
+    let mut body = Body {
+        limit,
+        ..Body::default()
+    };
     for part in parts {
         let Some(text) = part.text() else {
             continue;
@@ -261,6 +303,8 @@ struct Body {
     /// The finished blocks.
     html: String,
     blocks: usize,
+    /// The bytes of text the body holds at most.
+    limit: usize,
     /// The bytes of text in the finished blocks and in `line`.
     bytes: usize,
     /// The content of the block being built.
@@ -413,7 +457,7 @@ impl Body {
         if !self.visible {
             text = text.trim_start().to_owned();
         }
-        let room = TEXT_LIMIT.saturating_sub(self.bytes);
+        let room = self.limit.saturating_sub(self.bytes);
         if text.len() > room {
             let dropped = text.split_off(text.floor_char_boundary(room));
             self.cut |= dropped.chars().any(seen);
@@ -522,7 +566,7 @@ mod tests {
         let report = render("gmx", &fixture("plain"));
         assert_eq!(
             report.head,
-            "<p><b>Lunch on Friday</b><br>Alice Example &lt;alice@example.com&gt; · gmx</p>"
+            "<p><b>Lunch on Friday</b> #gmx<br><b>From:</b> Alice Example &lt;alice@example.com&gt;<br><b>To:</b> someone@example.com</p>"
         );
         assert_eq!(
             report.body,
@@ -537,7 +581,7 @@ mod tests {
         let report = render("gmx", &fixture("encoded"));
         assert_eq!(
             report.head,
-            "<p><b>日本語の件名 🎉</b><br>山田 太郎 &lt;taro@example.jp&gt; · gmx</p>"
+            "<p><b>日本語の件名 🎉</b> #gmx<br><b>From:</b> 山田 太郎 &lt;taro@example.jp&gt;</p>"
         );
         assert_eq!(
             report.body,
@@ -594,20 +638,64 @@ mod tests {
     }
 
     #[test]
-    fn an_attachment_is_left_out() {
-        assert_eq!(body("attachment"), "<p>The report is attached.</p>\n");
+    fn an_attachment_is_named_in_the_head_and_left_out_of_the_body() {
+        let report = render("gmx", &fixture("attachment"));
+        assert_eq!(
+            report.head,
+            "<p><b>Report</b> #gmx<br><b>From:</b> Bob &lt;bob@example.com&gt;<br>\
+             <b>Attachments:</b> report.pdf</p>"
+        );
+        assert_eq!(report.body, "<p>The report is attached.</p>\n");
+    }
+
+    #[test]
+    fn the_head_shows_the_recipients_where_replies_go_and_the_attachments() {
+        let report = render("gmx", &fixture("headers"));
+        assert_eq!(
+            report.head,
+            "<p><b>Your order has shipped</b> #gmx<br>\
+             <b>From:</b> Example Shop &lt;orders@example.com&gt;<br>\
+             <b>To:</b> Me &lt;me@example.org&gt;, partner@example.net<br>\
+             <b>Cc:</b> Team &lt;team@example.com&gt;<br>\
+             <b>Reply-To:</b> support@example.com<br>\
+             <b>Attachments:</b> invoice.pdf, scan.pdf, IMG_1.jpg, (unnamed)</p>"
+        );
+        assert_eq!(report.body, "<p>Your order is on its way.</p>\n");
+    }
+
+    #[test]
+    fn replies_that_go_to_the_sender_are_not_shown() {
+        let raw =
+            "Subject: A\r\nFrom: Bob <bob@example.com>\r\nReply-To: BOB@example.com\r\n\r\nHi\r\n";
+        assert_eq!(
+            render("gmx", raw.as_bytes()).head,
+            "<p><b>A</b> #gmx<br><b>From:</b> Bob &lt;bob@example.com&gt;</p>"
+        );
     }
 
     #[test]
     fn a_mail_without_subject_sender_or_text_still_shows_the_account() {
         for raw in [&fixture("bare")[..], b""] {
             let report = render("gmx", raw);
-            assert_eq!(
-                report.head,
-                "<p><b>(no subject)</b><br>(unknown sender) · gmx</p>"
-            );
+            assert_eq!(report.head, "<p><b>(no subject)</b> #gmx</p>");
             assert_eq!(report.body, "");
         }
+    }
+
+    #[test]
+    fn a_word_after_a_hash_in_a_mail_is_kept_from_becoming_a_hashtag_but_a_number_is_not() {
+        let raw = "Subject: #work\r\nFrom: #bank <a@example.com>\r\nTo: #home <b@example.com>\r\n\
+                   Content-Type: text/html\r\n\r\n<p>Join #work, #<b>news</b> and #2fa in #12</p>\r\n";
+        let report = render("gmx", raw.as_bytes());
+        assert_eq!(
+            report.head,
+            "<p><b>#\u{2060}work</b> #gmx<br><b>From:</b> #\u{2060}bank &lt;a@example.com&gt;<br>\
+             <b>To:</b> #\u{2060}home &lt;b@example.com&gt;</p>"
+        );
+        assert_eq!(
+            report.body,
+            "<p>Join #\u{2060}work, #\u{2060}<b>news</b> and #2fa in #12</p>\n"
+        );
     }
 
     #[test]
@@ -622,7 +710,10 @@ mod tests {
     fn control_characters_are_dropped() {
         let raw = b"Subject: A\x07B\r\nFrom: a@example.com\r\n\r\none\x00two\x1b[0m\r\n";
         let report = render("gmx", raw);
-        assert_eq!(report.head, "<p><b>AB</b><br>a@example.com · gmx</p>");
+        assert_eq!(
+            report.head,
+            "<p><b>AB</b> #gmx<br><b>From:</b> a@example.com</p>"
+        );
         assert_eq!(report.body, "<p>onetwo[0m</p>\n");
     }
 
@@ -631,7 +722,7 @@ mod tests {
         let report = render("gmx", b"Subject: \x07\x08\r\nFrom: a@example.com\r\n\r\n");
         assert_eq!(
             report.head,
-            "<p><b>(no subject)</b><br>a@example.com · gmx</p>"
+            "<p><b>(no subject)</b> #gmx<br><b>From:</b> a@example.com</p>"
         );
     }
 
@@ -684,7 +775,18 @@ mod tests {
         let cut = format!("{}…", "é".repeat(HEAD_LIMIT / 2));
         assert_eq!(
             render("gmx", raw.as_bytes()).head,
-            format!("<p><b>{cut}</b><br>{cut} · gmx</p>")
+            format!("<p><b>{cut}</b> #gmx<br><b>From:</b> {cut}</p>")
+        );
+    }
+
+    #[test]
+    fn a_list_of_recipients_beyond_the_limit_is_cut_and_marked() {
+        let to: Vec<String> = (0..100).map(|n| format!("p{n}@example.com")).collect();
+        let to = to.join(", ");
+        let raw = format!("Subject: A\r\nTo: {to}\r\n\r\nHi\r\n");
+        assert_eq!(
+            render("gmx", raw.as_bytes()).head,
+            format!("<p><b>A</b> #gmx<br><b>To:</b> {}…</p>", &to[..HEAD_LIMIT])
         );
     }
 
@@ -717,7 +819,7 @@ mod tests {
             "Subject: Pay\u{202e}slip\u{2066}\r\nFrom: \u{202e}Bank <a@example.com>\r\n\r\nHi\r\n";
         assert_eq!(
             render("gmx", raw.as_bytes()).head,
-            "<p><b>Payslip</b><br>Bank &lt;a@example.com&gt; · gmx</p>"
+            "<p><b>Payslip</b> #gmx<br><b>From:</b> Bank &lt;a@example.com&gt;</p>"
         );
     }
 
@@ -730,13 +832,41 @@ mod tests {
     }
 
     #[test]
-    fn a_text_beyond_the_limit_is_cut_and_marked() {
-        let body = body_of(&"word ".repeat(TEXT_LIMIT / 5 + 100));
-        let text = body
-            .strip_prefix("<p>")
-            .and_then(|body| body.strip_suffix(&format!("</p>\n{CUT}")))
-            .expect("one paragraph and the mark");
-        assert_eq!(text.len(), TEXT_LIMIT - 1);
+    fn a_text_beyond_what_the_head_leaves_is_cut_and_marked() {
+        let long = "é".repeat(HEAD_LIMIT);
+        let listed: Vec<String> = (0..100).map(|n| format!("p{n}@example.com")).collect();
+        let listed = listed.join(", ");
+        let raw = format!(
+            "Subject: {long}\r\nFrom: {long} <a@example.com>\r\nTo: {listed}\r\n\
+             Cc: {listed}\r\nReply-To: {listed}\r\n\r\n{}\r\n",
+            "word ".repeat(TEXT_LIMIT / 5)
+        );
+        let report = render("gmx", raw.as_bytes());
+        let body = report.body.strip_suffix(CUT).expect("the mark of a cut");
+        let total = shown(&report.head).len() + shown(body).len();
+        assert!(
+            (TEXT_LIMIT - 10..=TEXT_LIMIT).contains(&total),
+            "{total} bytes shown"
+        );
+    }
+
+    /// The text Telegram shows of rich message HTML, where the HTML puts a line break
+    /// only between blocks.
+    fn shown(html: &str) -> String {
+        let mut text = String::new();
+        let mut tag = false;
+        for c in html.replace('\n', "").replace("<br>", "\n").chars() {
+            match c {
+                '<' => tag = true,
+                '>' if tag => tag = false,
+                _ if !tag => text.push(c),
+                _ => {}
+            }
+        }
+        text.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&amp;", "&")
     }
 
     #[test]
