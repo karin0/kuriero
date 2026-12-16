@@ -21,11 +21,22 @@ const PARSE_STEP: usize = 4096;
 const HEAD_LIMIT: usize = 1000;
 
 /// The rich message that reports a mail, in the HTML Telegram takes.
+#[derive(Debug, PartialEq, Eq)]
 pub struct Report {
     /// The subject in bold, the sender and the account.
     pub head: String,
     /// The text of the mail.
     pub body: String,
+}
+
+impl Report {
+    /// The message in place of a mail of `account` that `render` failed on.
+    pub fn failed(account: &str) -> Self {
+        Self {
+            head: format!("<p><b>(unreadable mail)</b><br>{}</p>", escape(account)),
+            body: "<p><i>Kuriero failed to lay out this mail.</i></p>\n".to_owned(),
+        }
+    }
 }
 
 /// The message that reports a mail of `account`. It shows the HTML of a mail that has

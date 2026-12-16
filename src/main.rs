@@ -8,11 +8,14 @@ mod watch;
 use std::cell::RefCell;
 use std::env;
 use std::ffi::OsString;
+use std::panic::{UnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::join_all;
 use log::{error, info, warn};
+
+use crate::render::Report;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -25,6 +28,16 @@ fn xdg_home(variable: &str, default: &str) -> PathBuf {
 /// The directory an XDG variable gives, which is one only when its path is absolute.
 fn absolute(value: Option<OsString>) -> Option<PathBuf> {
     value.map(PathBuf::from).filter(|path| path.is_absolute())
+}
+
+/// The report `lay_out` gives, or the one of a failed mail where it panics. A process
+/// that such a mail ended would meet the mail again each time it started, and send no
+/// mail of any account.
+fn guarded(account: &str, uid: u32, lay_out: impl FnOnce() -> Report + UnwindSafe) -> Report {
+    catch_unwind(lay_out).unwrap_or_else(|_| {
+        error!("{account}: laying out mail {uid} panicked, sending a notice in its place");
+        Report::failed(account)
+    })
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -49,7 +62,9 @@ async fn main() {
                 let seen = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .expect("a clock after 1970");
-                let report = render::render(&account.name, &mail.raw);
+                let report = guarded(&account.name, mail.uid, || {
+                    render::render(&account.name, &mail.raw)
+                });
                 let started = Instant::now();
                 telegram::send(config.chat, &report, async |message| {
                     telegram::post(&bot, message).await
@@ -78,7 +93,19 @@ async fn main() {
 mod tests {
     use std::path::PathBuf;
 
-    use super::absolute;
+    use super::{Report, absolute, guarded};
+
+    #[test]
+    fn a_mail_whose_layout_panics_is_reported_by_a_notice() {
+        assert_eq!(
+            guarded("gmx", 7, || panic!("a mail the layout fails on")),
+            Report::failed("gmx")
+        );
+        assert_eq!(
+            Report::failed("gmx").head,
+            "<p><b>(unreadable mail)</b><br>gmx</p>"
+        );
+    }
 
     #[test]
     fn an_xdg_variable_gives_a_directory_only_by_an_absolute_path() {

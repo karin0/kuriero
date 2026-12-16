@@ -20,7 +20,7 @@ or `user` has changed.
 Telegram can receive a mail twice when Kuriero is stopped while sending it. While
 Telegram cannot be reached, mail waits and is sent once it can. Where Telegram refuses
 the text of a mail, Kuriero sends its subject and its sender with the reason Telegram
-gave.
+gave. A mail that Kuriero itself fails to lay out is reported as `(unreadable mail)`.
 
 ## Configuration
 

@@ -20,6 +20,12 @@ a length Telegram takes, so a notice that Telegram refuses as well leaves the ch
 the cause, such as a chat the bot cannot write to. The mail then waits like any other
 failed call, and each attempt logs a warning.
 
+`main` catches a panic of `render`, logs an error and sends a message that tells of a
+mail Kuriero failed to lay out. A process that the panic ended would meet the same mail
+each time it started, since the cursor is still before it, and would send no mail of any
+account. `render` keeps no state, so a panic leaves none behind. A stack overflow and an
+abort end the process all the same.
+
 A state file that cannot be written is logged as an error and the process goes on, since
 stopping would send the same mail again at every restart.
 
